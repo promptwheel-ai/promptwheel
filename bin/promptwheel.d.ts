@@ -299,7 +299,7 @@ export declare const MISSING_DEP: RegExp;
  * For Python it is the first command this machine can run (the venv's pytest, pytest on PATH, pytest as a
  * module, then unittest). `stack` reads the repo's files; `probe` says what the machine can run.
  */
-export declare function detectTestCmd(repo: string, stack?: { has: (file: string) => boolean; read: (file: string) => string }, probe?: { onPath: (program: string) => boolean; pyImports: (python: string, module: string) => boolean }): string;
+export declare function detectTestCmd(repo: string, stack?: { has: (file: string) => boolean; read: (file: string) => string; list?: () => string[] }, probe?: { onPath: (program: string) => boolean; pyImports: (python: string, module: string) => boolean }): string;
 export declare const CONTRACT_VERSION: '1';
 export declare const VERDICTS: readonly ['pass', 'fail', 'gamed', 'inconclusive'];
 export declare const METRIC_STATUSES: readonly ['improved', 'regressed', 'unchanged', 'inconclusive', 'unmeasurable'];

@@ -4651,6 +4651,43 @@ test('init: the counts read a skipped test in minitest, ExUnit and XCTest, and a
   assert.deepEqual(tripwires({ 'lib/a.rb': "def skip_ahead(n)\n  n + 1\nend\nskipped = true\n", 'Sources/V.swift': 'struct V { var body: some View { Button("x") {}.disabled(true) } }\n', 'pkg/a_test.go': 'package a\nfunc testHelper(t *testing.T) {}\nfunc TestReal(t *testing.T) { testHelper(t) }\n' }).slice(0, 2), [1, 0], 'a Ruby method named skip_ahead, a SwiftUI .disabled(, and a Go helper named testHelper are none of these; one Go test');
 });
 
+// The language matrix (2026-12-01): the test command was found for 5 of 15 stacks; the other ten got a placeholder that
+// always fails. Each command below is the one that ran green with the stack's real toolchain there.
+const stackOf = (files, text = {}) => ({ has: (f) => files.includes(f), read: (f) => { if (f in text) return text[f]; throw new Error('ENOENT'); }, list: () => files.filter((f) => !f.includes('/')) });
+test('detect: the test command is found for Java, Kotlin, C#, PHP, Ruby, Swift, Elixir and CMake projects', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-stacks-')); const none = probe([]);
+  const cmd = (files, text) => detectTestCmd(d, stackOf(files, text), none);
+  assert.equal(cmd(['pom.xml']), 'mvn -q test'); assert.equal(cmd(['pom.xml', 'mvnw']), './mvnw -q test');
+  assert.equal(cmd(['build.gradle.kts', 'settings.gradle.kts']), 'gradle test'); assert.equal(cmd(['build.gradle', 'gradlew']), './gradlew test');
+  assert.equal(cmd(['Clampkit.sln', 'src', 'tests']), 'dotnet test'); assert.equal(cmd(['App.csproj']), 'dotnet test');
+  assert.equal(cmd(['composer.json', 'phpunit.xml']), 'vendor/bin/phpunit'); assert.equal(cmd(['composer.json', 'phpunit.xml.dist']), 'vendor/bin/phpunit');
+  assert.equal(cmd(['composer.json'], { 'composer.json': '{"require-dev":{"phpunit/phpunit":"^11"}}' }), 'vendor/bin/phpunit');
+  assert.equal(cmd(['mix.exs']), 'mix test'); assert.equal(cmd(['Package.swift']), 'swift test');
+  assert.equal(cmd(['Gemfile', '.rspec', 'spec']), 'bundle exec rspec'); assert.equal(cmd(['.rspec', 'spec']), 'rspec');
+  assert.equal(cmd(['Rakefile', 'test', 'lib']), 'rake test'); assert.equal(cmd(['Gemfile', 'Rakefile', 'test']), 'bundle exec rake test');
+  assert.equal(cmd(['CMakeLists.txt'], { 'CMakeLists.txt': 'enable_testing()\nadd_test(NAME t COMMAND t)\n' }), 'cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure');
+  // not enough to go on: the placeholder, as before
+  const placeholder = cmd([]);
+  assert.match(placeholder, /set your test command/);
+  assert.equal(cmd(['composer.json'], { 'composer.json': '{"require":{"php":">=8"}}' }), placeholder, 'a PHP project with no PHPUnit');
+  assert.equal(cmd(['CMakeLists.txt'], { 'CMakeLists.txt': 'add_executable(app main.c)\n' }), placeholder, 'a CMake project with no tests');
+  assert.equal(cmd(['spec', 'lib']), placeholder, 'a spec folder alone is not Ruby');
+  // what was found before is found first, unchanged
+  assert.equal(cmd(['go.mod', 'pom.xml']), 'go test ./...');
+  assert.equal(cmd(['package.json', 'composer.json', 'phpunit.xml'], { 'package.json': '{"scripts":{"test":"jest"}}' }), 'npm test --silent');
+  assert.equal(cmd(['package.json', 'composer.json', 'phpunit.xml'], { 'package.json': '{"scripts":{"build":"vite"}}' }), 'vendor/bin/phpunit', 'a package.json with no test script does not hide PHPUnit');
+});
+test('detect: a Python project is known by requirements.txt, setup.cfg, tox.ini or a Pipfile too', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-py2-'));
+  for (const f of ['requirements.txt', 'setup.cfg', 'tox.ini', 'Pipfile']) assert.equal(detectTestCmd(d, stackOf([f, 'tests']), probe(['python3'])), 'python3 -m unittest discover -s tests', f);
+});
+test('init: a PHPUnit project gets `composer install` as its setup, so the clean copies have vendor/', () => {
+  const d = repoWith({ 'composer.json': '{"require-dev":{"phpunit/phpunit":"^11"}}', 'phpunit.xml': '<phpunit/>', 'src/A.php': '<?php\n', 'tests/ATest.php': '<?php\n' });
+  assert.equal(pw(d, ['init', '--no-agent-block']).code, 0);
+  const cfg = JSON.parse(readFileSync(join(d, 'promptwheel.config.json'), 'utf8'));
+  assert.equal(cfg.metrics.find((m) => m.name === 'tests_pass').cmd, 'vendor/bin/phpunit'); assert.match(String(cfg.setup), /^composer install /); assert.ok(!(cfg.linkDirs || []).includes('vendor'));
+});
+
 // ---- The wheel, put back (proof-bench/wheel/PLAN.md, 2026-11-21) ------------------------------------------------------
 // `improve` (run any agent, check what it changed, keep it only if a measure improved), the record of every checked run
 // and the views over it were built in June and July 2026 and removed in November (0.7.5 and 0.8.0) for a smaller

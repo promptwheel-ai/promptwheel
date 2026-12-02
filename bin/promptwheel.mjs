@@ -215,9 +215,10 @@ function autoConfig(repo, at = stackAt(repo)) {
 }
 // where stack detection looks: the working tree, or the tracked files as of `ref` (the repo as it was before a change)
 function stackAt(repo, ref) {
-  if (!ref) return { has: (f) => existsSync(join(repo, f)), read: (f) => readFileSync(join(repo, f), 'utf8') };
+  // list: the names at the top of the repo (a solution or project file is known by its ending, not its name)
+  if (!ref) return { has: (f) => existsSync(join(repo, f)), read: (f) => readFileSync(join(repo, f), 'utf8'), list: () => readdirSync(repo) };
   const read = (f) => execFileSync('git', ['show', `${ref}:${f}`], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  return { has: (f) => { try { read(f); return true; } catch { return false; } }, read };
+  return { has: (f) => { try { read(f); return true; } catch { return false; } }, read, list: () => execFileSync('git', ['ls-tree', '--name-only', ref], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean) };
 }
 
 function resolveBase(repo, base) {
@@ -2093,18 +2094,40 @@ function pythonTestCmd(repo, has, probe) {
   const dir = has('tests') ? 'tests' : has('test') ? 'test' : '';
   return `${py} -m unittest discover${dir ? ` -s ${dir}` : ''}`;
 }
-function detectTestCmd(repo, { has, read } = stackAt(repo), probe = realProbe) {
+// A Python project, by the files that only one has
+const isPython = (has) => ['pyproject.toml', 'setup.py', 'pytest.ini', 'requirements.txt', 'setup.cfg', 'tox.ini', 'Pipfile'].some(has);
+const CMAKE_TEST = 'cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure';
+// The stacks whose test command was not found until 0.8.22 (the language matrix of 2026-12-01: 5 of 15 found, the
+// rest a placeholder that always fails). Each command is the one that ran green there with the stack's real toolchain.
+// A stack is named only by a file that means it: a `spec` folder alone is not Ruby, a CMake project with no test is
+// not given `ctest` (it would pass with nothing run), a PHP project with no PHPUnit is not given phpunit.
+function otherStackTestCmd({ has, read, list }) {
+  const text = (f) => { try { return String(read(f)); } catch { return ''; } };
+  let names = []; try { names = list ? list() : []; } catch { /* no listing: only the named files are looked for */ }
+  if (has('pom.xml')) return has('mvnw') ? './mvnw -q test' : 'mvn -q test';
+  if (['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'].some(has)) return has('gradlew') ? './gradlew test' : 'gradle test';
+  if (names.some((n) => /\.(sln|slnx|csproj|fsproj)$/.test(n))) return 'dotnet test';
+  if (has('composer.json') && (has('phpunit.xml') || has('phpunit.xml.dist') || /"phpunit\/phpunit"/.test(text('composer.json')))) return 'vendor/bin/phpunit';
+  if (has('mix.exs')) return 'mix test';
+  if (has('Package.swift')) return 'swift test';
+  const ruby = has('Gemfile') || has('Rakefile') || has('.rspec') || names.some((n) => /\.gemspec$/.test(n));
+  if (ruby && (has('.rspec') || has('spec'))) return has('Gemfile') ? 'bundle exec rspec' : 'rspec';
+  if (ruby && has('Rakefile') && has('test')) return has('Gemfile') ? 'bundle exec rake test' : 'rake test';
+  if (has('CMakeLists.txt') && /\b(enable_testing|add_test|gtest_discover_tests|catch_discover_tests)\s*\(|include\s*\(\s*CTest\s*\)/.test(text('CMakeLists.txt'))) return CMAKE_TEST;
+  return '';
+}
+function detectTestCmd(repo, { has, read, list } = stackAt(repo), probe = realProbe) {
   if (has('go.mod')) return 'go test ./...';
   // a workspace root that is also a package tests only that package under plain `cargo test` (446 of ripgrep's 1246
   // tests, 321 of regex's 1410, measured 2026-11-11): --workspace runs every member's tests
   if (has('Cargo.toml')) { let t = ''; try { t = read('Cargo.toml'); } catch {} return /^\s*\[workspace\]/m.test(t) ? 'cargo test --workspace' : 'cargo test'; }
-  if (has('pyproject.toml') || has('setup.py') || has('pytest.ini')) return pythonTestCmd(repo, has, probe);
+  if (isPython(has)) return pythonTestCmd(repo, has, probe);
   // only trust `npm test` when a test script actually exists, otherwise the metric can
   // never pass and the gate would "protect" nothing (very common in Next.js app repos)
   try {
     if (JSON.parse(read('package.json')).scripts?.test) return 'npm test --silent';
   } catch { /* no or unparsable package.json, fall through */ }
-  return PLACEHOLDER_TEST;
+  return otherStackTestCmd({ has, read, list }) || PLACEHOLDER_TEST;
 }
 
 // deps that live outside git + the env a test needs, defaulted per stack. init writes these into
@@ -2125,10 +2148,14 @@ function detectSetup(repo, { has, read } = stackAt(repo)) {
   return undefined;
 }
 
-function detectEnv(repo, { has } = stackAt(repo)) {
+function detectEnv(repo, { has, read, list } = stackAt(repo)) {
   // Python: link the venv (3rd-party deps) and put the worktree src FIRST on PYTHONPATH, so imports
   // resolve the MEASURED ref instead of an editable install pointing back at your original checkout.
-  if (has('pyproject.toml') || has('setup.py') || has('pytest.ini')) return { linkDirs: ['.venv'], env: { PYTHONPATH: '{wt}/src:{wt}' } }; // src/ AND flat layouts; worktree src wins over an editable install
+  if (isPython(has)) return { linkDirs: ['.venv'], env: { PYTHONPATH: '{wt}/src:{wt}' } }; // src/ AND flat layouts; worktree src wins over an editable install
+  // PHPUnit: the clean copies need vendor/, and it is installed there, not linked: a linked vendor/ read a broken
+  // change as "fails before and after" in the matrix, and the install read every case right. Only where phpunit is
+  // the command found (a package.json with a test script comes first, and brings its own).
+  if (!has('go.mod') && !has('Cargo.toml') && !(() => { try { return !!JSON.parse(read('package.json')).scripts?.test; } catch { return false; } })() && otherStackTestCmd({ has, read, list }) === 'vendor/bin/phpunit') return { setup: 'composer install --no-interaction --no-progress -q' };
   if (has('Cargo.toml')) return { linkDirs: [] }; // do NOT link target/: `cargo test` WRITES there, linking would clobber the user's real dir and share a build cache across refs (measurement blindness). Build fresh in the worktree.
   return {};
 }
