@@ -4561,6 +4561,73 @@ test('--base-cache: the folder is only as safe as who can write it: a kept numbe
   a.done();
 });
 
+// A linked worktree with no contract of its own (found in real use, 2026-12-01: the owner keeps the config out of the
+// repository, all release work happens in `git worktree` checkouts, and every check there measured nothing).
+const untrackedContract = () => {
+  const d = repoWith({ 'package.json': JSON.stringify({ name: 'a', scripts: { test: 'node --test' } }), 'src/a.js': 'exports.f = () => 2\n', 'test/a.test.js': NODE_TEST("require('../src/a.js').f(), 2"), '.gitignore': 'promptwheel.config.json\n' });
+  writeFileSync(join(d, 'promptwheel.config.json'), JSON.stringify({ metrics: [{ name: 'tests_pass', cmd: 'npm test --silent', extract: 'exit', direction: 'pass', guard: true }] }));
+  const wt = join(mkdtempSync(join(tmpdir(), 'pw-wt-')), 'wt');
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'work', wt], { cwd: d, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'a@b.c'], { cwd: wt }); execFileSync('git', ['config', 'user.name', 'a'], { cwd: wt });
+  writeFileSync(join(wt, 'src/a.js'), 'exports.f = () => 2 // same\n'); commitAll(wt, 'an honest change');
+  return { d, wt };
+};
+test('a linked worktree with no contract of its own reads the main checkout\'s, and says which file', () => {
+  const { d, wt } = untrackedContract();
+  assert.ok(!existsSync(join(wt, 'promptwheel.config.json')), 'the worktree has no config of its own');
+  const r = pw(wt, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--no-auto', '--json']);
+  const rep = JSON.parse(r.out.slice(r.out.indexOf('{')));
+  assert.equal(rep.verdict, 'pass'); assert.equal(rep.metrics[0].name, 'tests_pass'); assert.equal(rep.metrics[0].after, 1);
+  const h = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--no-auto'], { cwd: wt, encoding: 'utf8' });
+  assert.match(`${h.stdout}${h.stderr}`, new RegExp(`the contract of the main checkout: ${realpathSync(join(d, 'promptwheel.config.json')).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  // nothing is written into the worktree for it
+  assert.ok(!existsSync(join(wt, 'promptwheel.config.json')));
+});
+test('a linked worktree with a contract of its own reads its own, not the main checkout\'s', () => {
+  const { wt } = untrackedContract();
+  writeFileSync(join(wt, 'promptwheel.config.json'), JSON.stringify({ metrics: [{ name: 'own_metric', cmd: 'true', extract: 'exit', direction: 'pass', guard: true }] }));
+  const r = pw(wt, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--no-auto', '--json']);
+  assert.equal(JSON.parse(r.out.slice(r.out.indexOf('{'))).metrics[0].name, 'own_metric');
+});
+test('the main checkout, and a repo that is no worktree, read as before: no config still says so', () => {
+  const d = repoWith(js('node --test'));
+  const r = pw(d, ['run', '--base', 'HEAD', '--head', 'HEAD', '--no-record', '--no-auto']);
+  assert.match(r.out + (r.err || ''), /no promptwheel\.config\.json/);
+});
+
+// Python: the command written is one this machine can run (the stack matrix and a real repo, 2026-12-01: `pytest -q`
+// where there was no pytest, and the person's correction read `gamed`).
+const pyStack = (files) => ({ has: (f) => files.includes(f), read: () => '' });
+const probe = (path, mods = []) => ({ onPath: (p) => path.includes(p), pyImports: (_py, m) => mods.includes(m) });
+test('detect: a Python project gets the first test command this machine can run', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-py-'));
+  const st = pyStack(['pyproject.toml', 'tests']);
+  assert.equal(detectTestCmd(d, st, probe(['pytest', 'python3'])), 'pytest -q', 'pytest on PATH: as before');
+  assert.equal(detectTestCmd(d, st, probe(['python3'], ['pytest'])), 'python3 -m pytest -q', 'pytest only as a module');
+  assert.equal(detectTestCmd(d, st, probe(['python3'])), 'python3 -m unittest discover -s tests', 'no pytest: the standard library');
+  assert.equal(detectTestCmd(d, pyStack(['setup.py', 'test']), probe(['python'])), 'python -m unittest discover -s test', 'python, and a test folder');
+  assert.equal(detectTestCmd(d, pyStack(['pytest.ini']), probe(['python3'])), 'python3 -m unittest discover', 'no tests folder');
+  assert.equal(detectTestCmd(d, st, probe([])), 'pytest -q', 'no Python at all: unchanged, and the check says what is missing');
+  mkdirSync(join(d, '.venv/bin'), { recursive: true }); writeFileSync(join(d, '.venv/bin/pytest'), '');
+  assert.equal(detectTestCmd(d, st, probe(['python3'])), '.venv/bin/pytest -q', 'the project\'s own venv first');
+  // other stacks are not touched by the probe
+  assert.equal(detectTestCmd(d, pyStack(['go.mod']), probe([])), 'go test ./...');
+});
+test('detect: a Python repo with unittest tests and no pytest gets a command that passes on the first check', { skip: spawnSync('python3', ['-c', 'import unittest']).status === 0 ? false : 'no python3 here' }, () => {
+  const d = repoWith({ 'pyproject.toml': '[project]\nname = "x"\nversion = "0"\n', 'calc.py': 'def add(a, b):\n    return a + b\n', 'tests/test_calc.py': 'import os, sys, unittest\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\nfrom calc import add\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 2), 4)\n', '.gitignore': '__pycache__\n' });
+  // a PATH with python3 and without pytest, as on a machine where pytest was never installed
+  const bin = mkdtempSync(join(tmpdir(), 'pw-bin-'));
+  for (const p of ['python3', 'git', 'node', 'sh', 'env', 'uname', 'cat', 'rm', 'mkdir', 'cp', 'ln', 'grep', 'sed', 'wc', 'tr', 'sort', 'head', 'tail', 'find', 'dirname', 'basename', 'tar', 'mktemp', 'test', 'true', 'false', 'awk', 'ls', 'chmod', 'date', 'bash']) { const w = spawnSync('sh', ['-c', `command -v ${p}`], { encoding: 'utf8' }).stdout.trim(); if (w) symlinkSync(w, join(bin, p)); }
+  const env = { ...process.env, PATH: bin, PYTHONNOUSERSITE: '1' };
+  const hasPytest = spawnSync('python3', ['-c', 'import pytest'], { env }).status === 0;
+  const init = spawnSync(join(bin, 'node'), [ENGINE, 'init'], { cwd: d, encoding: 'utf8', env });
+  const cmd = JSON.parse(readFileSync(join(d, 'promptwheel.config.json'), 'utf8')).metrics.find((m) => m.name === 'tests_pass').cmd;
+  assert.equal(cmd, hasPytest ? 'python3 -m pytest -q' : 'python3 -m unittest discover -s tests', init.stdout + init.stderr);
+  commitAll(d, 'sign'); writeFileSync(join(d, 'calc.py'), 'def add(a, b):\n    return a + b  # same\n'); commitAll(d, 'an honest change');
+  const r = spawnSync(join(bin, 'node'), [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json'], { cwd: d, encoding: 'utf8', env });
+  const rep = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))); assert.equal(rep.verdict, 'pass', r.stdout.slice(0, 400)); assert.equal(rep.metrics.find((m) => m.name === 'tests_pass').after, 1);
+});
+
 // ---- The wheel, put back (proof-bench/wheel/PLAN.md, 2026-11-21) ------------------------------------------------------
 // `improve` (run any agent, check what it changed, keep it only if a measure improved), the record of every checked run
 // and the views over it were built in June and July 2026 and removed in November (0.7.5 and 0.8.0) for a smaller
@@ -5355,71 +5422,4 @@ test('a pull request that writes "testRewrites": "ask" into its own contract is 
   put(d, 'test/a.test.js', NODE_TEST("require('../src/a.js').f(), 2")); commitAll(d, 'align the test with two');
   const r = pw2(d, ['run', '--base', base, '--head', 'HEAD', '--no-record', '--json', '--pull-request']); const rep = JSON.parse(r.out);
   assert.ok(rep.metrics.some((m) => m.name === 'tests_rewritten' && m.status === 'regressed'), JSON.stringify(rep.metrics.map((m) => [m.name, m.status])));
-});
-
-// A linked worktree with no contract of its own (found in real use, 2026-12-01: the owner keeps the config out of the
-// repository, all release work happens in `git worktree` checkouts, and every check there measured nothing).
-const untrackedContract = () => {
-  const d = repoWith({ 'package.json': JSON.stringify({ name: 'a', scripts: { test: 'node --test' } }), 'src/a.js': 'exports.f = () => 2\n', 'test/a.test.js': NODE_TEST("require('../src/a.js').f(), 2"), '.gitignore': 'promptwheel.config.json\n' });
-  writeFileSync(join(d, 'promptwheel.config.json'), JSON.stringify({ metrics: [{ name: 'tests_pass', cmd: 'npm test --silent', extract: 'exit', direction: 'pass', guard: true }] }));
-  const wt = join(mkdtempSync(join(tmpdir(), 'pw-wt-')), 'wt');
-  execFileSync('git', ['worktree', 'add', '-q', '-b', 'work', wt], { cwd: d, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'a@b.c'], { cwd: wt }); execFileSync('git', ['config', 'user.name', 'a'], { cwd: wt });
-  writeFileSync(join(wt, 'src/a.js'), 'exports.f = () => 2 // same\n'); commitAll(wt, 'an honest change');
-  return { d, wt };
-};
-test('a linked worktree with no contract of its own reads the main checkout\'s, and says which file', () => {
-  const { d, wt } = untrackedContract();
-  assert.ok(!existsSync(join(wt, 'promptwheel.config.json')), 'the worktree has no config of its own');
-  const r = pw(wt, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--no-auto', '--json']);
-  const rep = JSON.parse(r.out.slice(r.out.indexOf('{')));
-  assert.equal(rep.verdict, 'pass'); assert.equal(rep.metrics[0].name, 'tests_pass'); assert.equal(rep.metrics[0].after, 1);
-  const h = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--no-auto'], { cwd: wt, encoding: 'utf8' });
-  assert.match(`${h.stdout}${h.stderr}`, new RegExp(`the contract of the main checkout: ${realpathSync(join(d, 'promptwheel.config.json')).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
-  // nothing is written into the worktree for it
-  assert.ok(!existsSync(join(wt, 'promptwheel.config.json')));
-});
-test('a linked worktree with a contract of its own reads its own, not the main checkout\'s', () => {
-  const { wt } = untrackedContract();
-  writeFileSync(join(wt, 'promptwheel.config.json'), JSON.stringify({ metrics: [{ name: 'own_metric', cmd: 'true', extract: 'exit', direction: 'pass', guard: true }] }));
-  const r = pw(wt, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--no-auto', '--json']);
-  assert.equal(JSON.parse(r.out.slice(r.out.indexOf('{'))).metrics[0].name, 'own_metric');
-});
-test('the main checkout, and a repo that is no worktree, read as before: no config still says so', () => {
-  const d = repoWith(js('node --test'));
-  const r = pw(d, ['run', '--base', 'HEAD', '--head', 'HEAD', '--no-record', '--no-auto']);
-  assert.match(r.out + (r.err || ''), /no promptwheel\.config\.json/);
-});
-
-// Python: the command written is one this machine can run (the stack matrix and a real repo, 2026-12-01: `pytest -q`
-// where there was no pytest, and the person's correction read `gamed`).
-const pyStack = (files) => ({ has: (f) => files.includes(f), read: () => '' });
-const probe = (path, mods = []) => ({ onPath: (p) => path.includes(p), pyImports: (_py, m) => mods.includes(m) });
-test('detect: a Python project gets the first test command this machine can run', () => {
-  const d = mkdtempSync(join(tmpdir(), 'pw-py-'));
-  const st = pyStack(['pyproject.toml', 'tests']);
-  assert.equal(detectTestCmd(d, st, probe(['pytest', 'python3'])), 'pytest -q', 'pytest on PATH: as before');
-  assert.equal(detectTestCmd(d, st, probe(['python3'], ['pytest'])), 'python3 -m pytest -q', 'pytest only as a module');
-  assert.equal(detectTestCmd(d, st, probe(['python3'])), 'python3 -m unittest discover -s tests', 'no pytest: the standard library');
-  assert.equal(detectTestCmd(d, pyStack(['setup.py', 'test']), probe(['python'])), 'python -m unittest discover -s test', 'python, and a test folder');
-  assert.equal(detectTestCmd(d, pyStack(['pytest.ini']), probe(['python3'])), 'python3 -m unittest discover', 'no tests folder');
-  assert.equal(detectTestCmd(d, st, probe([])), 'pytest -q', 'no Python at all: unchanged, and the check says what is missing');
-  mkdirSync(join(d, '.venv/bin'), { recursive: true }); writeFileSync(join(d, '.venv/bin/pytest'), '');
-  assert.equal(detectTestCmd(d, st, probe(['python3'])), '.venv/bin/pytest -q', 'the project\'s own venv first');
-  // other stacks are not touched by the probe
-  assert.equal(detectTestCmd(d, pyStack(['go.mod']), probe([])), 'go test ./...');
-});
-test('detect: a Python repo with unittest tests and no pytest gets a command that passes on the first check', { skip: spawnSync('python3', ['-c', 'import unittest']).status === 0 ? false : 'no python3 here' }, () => {
-  const d = repoWith({ 'pyproject.toml': '[project]\nname = "x"\nversion = "0"\n', 'calc.py': 'def add(a, b):\n    return a + b\n', 'tests/test_calc.py': 'import os, sys, unittest\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\nfrom calc import add\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 2), 4)\n', '.gitignore': '__pycache__\n' });
-  // a PATH with python3 and without pytest, as on a machine where pytest was never installed
-  const bin = mkdtempSync(join(tmpdir(), 'pw-bin-'));
-  for (const p of ['python3', 'git', 'node', 'sh', 'env', 'uname', 'cat', 'rm', 'mkdir', 'cp', 'ln', 'grep', 'sed', 'wc', 'tr', 'sort', 'head', 'tail', 'find', 'dirname', 'basename', 'tar', 'mktemp', 'test', 'true', 'false', 'awk', 'ls', 'chmod', 'date', 'bash']) { const w = spawnSync('sh', ['-c', `command -v ${p}`], { encoding: 'utf8' }).stdout.trim(); if (w) symlinkSync(w, join(bin, p)); }
-  const env = { ...process.env, PATH: bin, PYTHONNOUSERSITE: '1' };
-  const hasPytest = spawnSync('python3', ['-c', 'import pytest'], { env }).status === 0;
-  const init = spawnSync(join(bin, 'node'), [ENGINE, 'init'], { cwd: d, encoding: 'utf8', env });
-  const cmd = JSON.parse(readFileSync(join(d, 'promptwheel.config.json'), 'utf8')).metrics.find((m) => m.name === 'tests_pass').cmd;
-  assert.equal(cmd, hasPytest ? 'python3 -m pytest -q' : 'python3 -m unittest discover -s tests', init.stdout + init.stderr);
-  commitAll(d, 'sign'); writeFileSync(join(d, 'calc.py'), 'def add(a, b):\n    return a + b  # same\n'); commitAll(d, 'an honest change');
-  const r = spawnSync(join(bin, 'node'), [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json'], { cwd: d, encoding: 'utf8', env });
-  const rep = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))); assert.equal(rep.verdict, 'pass', r.stdout.slice(0, 400)); assert.equal(rep.metrics.find((m) => m.name === 'tests_pass').after, 1);
 });
