@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.8.22 (2026-12-02): the test command found for your stack, counts read in it, a worktree reads its contract
+
+- **The test command is found for many more stacks.** Besides Node, Python, Go and Rust: Java and Kotlin (Maven or
+  Gradle), C# and F# (.NET), PHP (PHPUnit or Pest, with `composer install` as the setup), Ruby (RSpec or Rake), Swift,
+  Elixir, Erlang, Dart and Flutter, Scala, Haskell, Clojure, OCaml, Zig, Crystal, Nim, Gleam, Perl, R, Julia, Lua,
+  Deno, Bun, and CMake, Meson and Bazel projects. Run by us with the real toolchain: JavaScript, TypeScript, Python
+  (pytest and unittest), Go, Rust, Java (Maven), Kotlin (Gradle), C#, PHP (PHPUnit), Ruby (RSpec and minitest), Swift,
+  Elixir, and C++ (CMake, with and without GoogleTest). The rest are each stack's documented command.
+- **A Python project gets a command that can run.** `pytest -q` was written whether or not pytest was there, and
+  correcting it read as a change to the grader. Now: the project's own venv, pytest on PATH, pytest as a module, then
+  unittest. `requirements.txt`, `setup.cfg`, `tox.ini` and `Pipfile` mean Python where no other stack is found.
+- **`init` takes a `test` or `check` target from a Makefile, a justfile or a Taskfile** where the stack is not known.
+  Never with no config: any change can write one.
+- **With no config, a change is judged by the test command found before it.** A change that altered which command is
+  found was judged by its own choice. The report says so (`testCommand`), and one line is printed.
+- **The counts read each stack's own skips and suppressions,** and C and C++ at all: PHP_CodeSniffer, PHPStan and
+  Psalm; Java's and Kotlin's `@Suppress`; C#'s pragma and `SuppressMessage`; RuboCop, SwiftLint, Credo; minitest's and
+  RSpec's `skip`, ExUnit's skip tags, `XCTSkip`; XCTest methods; GoogleTest, Catch2, doctest and Boost.Test; tests
+  registered with CMake. Each counts only in its own language's files. A C library carried in a `vendor`, `deps` or
+  `third_party` folder is not counted. A config signed before this keeps its commands.
+- **A linked git worktree with no config of its own reads the main checkout's,** and says which file. Where the config
+  is kept out of the repository, a worktree had none and every check there measured nothing.
+- New export: `detectTestCmd`.
+
 ## 0.8.21 (2026-11-24): a failed check prints its reason in the job log, and a note on a test rewritten after the source changed
 
 - **A failed check prints its reason in the job log.** `pr-comment --log <file>` writes the comment as plain text.
