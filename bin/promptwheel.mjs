@@ -173,16 +173,37 @@ function resolveConfig(p, repo, seen) {
   }
 }
 
+// Where this checkout's contract is. Its own file first. A LINKED worktree (`git worktree add`) with none reads the
+// main checkout's: where the file is kept out of the repository, a worktree never has one, and every check there
+// measured nothing (found in real use, 2026-12-01). The main checkout is git's own answer (the parent of the common git
+// folder), never a path the worktree names. Nothing is written for it. '' where there is none.
+const CONFIG = 'promptwheel.config.json';
+function mainCheckout(repo) {
+  try {
+    const own = realpathSync(resolve(repo, git(['rev-parse', '--git-dir'], repo)));
+    const common = realpathSync(resolve(repo, git(['rev-parse', '--git-common-dir'], repo)));
+    if (own === common || basename(common) !== '.git') return '';   // the main checkout itself, or a bare repository
+    return dirname(common);
+  } catch { return ''; }
+}
+function configFile(repo) {
+  const own = join(repo, CONFIG); if (existsSync(own)) return { path: own, root: repo, main: false };
+  const m = mainCheckout(repo); if (m && existsSync(join(m, CONFIG))) return { path: join(m, CONFIG), root: m, main: true };
+  return null;
+}
+let saidMain = false;
 function loadConfig(repo) {
-  const p = join(repo, 'promptwheel.config.json');
-  if (!existsSync(p)) bad('no promptwheel.config.json, run: promptwheel init   (writes one for your stack)');
-  const cfg = resolveConfig(p, repo, new Set());
+  const f = configFile(repo);
+  if (!f) bad('no promptwheel.config.json, run: promptwheel init   (writes one for your stack)');
+  if (f.main && !saidMain) { saidMain = true; console.error(`reading the contract of the main checkout: ${realpathSync(f.path)}`); }
+  const p = f.path;
+  const cfg = resolveConfig(p, f.root, new Set());
   if (!Array.isArray(cfg.metrics) || cfg.metrics.length === 0) bad('config.metrics must be a non-empty array');
   return cfg;
 }
 
 // does the repo have a committed gate config?
-const hasConfigFile = (repo) => existsSync(join(repo, 'promptwheel.config.json'));
+const hasConfigFile = (repo) => !!configFile(repo);
 
 // the zero-config default: the gate `init` would write, built in memory from stack detection.
 // It gates the detected test command (gaming detection on) with the stack's env/linkDirs so the
