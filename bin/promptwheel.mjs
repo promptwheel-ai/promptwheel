@@ -2006,7 +2006,7 @@ const LINT_CMD = 'npx eslint . -f unix 2>/dev/null | grep -c " error " || true';
 // back for "fewer tests" (the words "it (" in a sentence of a Markdown file), a removed dependency for "fewer assertions"
 // (the word assert in yarn.lock), zod's .describe( and a regex's .test( were counted as tests, and a Go, Rust or Ruby
 // repo had no test the counts could see. A contract signed before this keeps the commands it was signed with.
-const CODE_FILES = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'vue', 'svelte', 'py', 'go', 'rs', 'rb', 'java', 'kt', 'cs', 'swift', 'ex', 'exs', 'php'].map((e) => `--include="*.${e}"`).join(' ');
+const CODE_FILES = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'vue', 'svelte', 'py', 'go', 'rs', 'rb', 'java', 'kt', 'cs', 'swift', 'ex', 'exs', 'php', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx'].map((e) => `--include="*.${e}"`).join(' ');
 const SKIP_DIRS = '--exclude-dir=node_modules --exclude-dir=.promptwheel --exclude-dir=.git --exclude-dir=dist --exclude-dir=build --exclude-dir=coverage --exclude-dir=.next --exclude-dir=out --exclude-dir=lib-cov --exclude-dir=__pycache__ --exclude-dir=.pytest_cache --exclude-dir=target --exclude-dir=.venv --exclude-dir=venv --exclude=promptwheel.config.json';
 // grep prints each match alone (-o); `drop` takes out the matches that are not what the count means
 const tripwire = (re, drop) => `grep -rIoE "${re}" ${CODE_FILES} ${SKIP_DIRS} . 2>/dev/null${drop ? ` | grep -vE "${drop}"` : ''} | wc -l | tr -d " "`;
@@ -2017,15 +2017,18 @@ const tripwire = (re, drop) => `grep -rIoE "${re}" ${CODE_FILES} ${SKIP_DIRS} . 
 // PHPUnit: a method named testX or test_x, #[Test], and a docblock @test (after its star, so 'name@test' in a string is
 // not one). Pest's it( and test( are read as JavaScript's are, and ->test( on an object is dropped as .test( is.
 // XCTest: a method named testX with no arguments (a Go helper named testX takes some, and is not one).
+// C and C++ (code files since 0.8.22): GoogleTest's TEST macros, Catch2's and doctest's TEST_CASE, Boost.Test; a
+// DISABLED_ test and GTEST_SKIP; clang-tidy's NOLINT, the compilers' diagnostic pragmas, cppcheck.
 // Skips and suppressions, by stack, since the language matrix of 2026-12-01 (each said nothing before): minitest's and
 // RSpec's `skip` on a line of its own, ExUnit's @tag :skip, XCTSkip; PHP_CodeSniffer, PHPStan and Psalm, Java's and
 // Kotlin's @Suppress, C#'s pragma and SuppressMessage, RuboCop, SwiftLint, Credo.
-const TESTS_RE = String.raw`\b(t|Deno|QUnit)\.test ?\(|(\.|->)?\b(it|test|describe) ?\(|def test_|function test[[:upper:]_][[:alnum:]_]*\(|func test[[:upper:]][[:alnum:]_]*\(\)|#\[Test\b|\*[[:space:]]*@test\b|func (Test|Fuzz)[[:alnum:]_]*\(|func \([^)]*\) Test[[:alnum:]_]*\(|#\[([[:alnum:]_]+::)*(test|rstest|test_case)\b|\b(it|specify|scenario|test) [\"']|\bit \{|@(Test|ParameterizedTest|RepeatedTest)\b|\[(Fact|Theory|Test|TestMethod|TestCase|DataTestMethod)[](]`;
+const TESTS_RE = String.raw`\b(t|Deno|QUnit)\.test ?\(|(\.|->)?\b(it|test|describe) ?\(|def test_|function test[[:upper:]_][[:alnum:]_]*\(|func test[[:upper:]][[:alnum:]_]*\(\)|\b(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|TEST_CASE|TEST_CASE_METHOD|SCENARIO|BOOST_AUTO_TEST_CASE|BOOST_FIXTURE_TEST_CASE) ?\(|#\[Test\b|\*[[:space:]]*@test\b|func (Test|Fuzz)[[:alnum:]_]*\(|func \([^)]*\) Test[[:alnum:]_]*\(|#\[([[:alnum:]_]+::)*(test|rstest|test_case)\b|\b(it|specify|scenario|test) [\"']|\bit \{|@(Test|ParameterizedTest|RepeatedTest)\b|\[(Fact|Theory|Test|TestMethod|TestCase|DataTestMethod)[](]`;
 // (in a .go file a func named testX is a helper, with or without arguments: `func` and that name mean a test only in Swift)
-const TESTS_DROP = String.raw`:(\.|->)(it|test|describe) ?\($|\.go:func test[[:upper:]][[:alnum:]_]*\(\)$`;
-const SKIPS_RE = String.raw`\.(skip|only) ?\(|\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(|^[[:space:]]*skip([[:space:]]+['\"]|\(|[[:space:]]*$)|@(module)?tag[[:space:]]+:?skip\b|XCTSkip(If|Unless)?\(`;
-const SILENCED_RE = String.raw`eslint-disable|@ts-(ignore|nocheck)|# ?type: ?ignore|# ?noqa|# ?nosec|//nolint|#!?\[allow\(|phpcs:(ignore|disable)|@phpstan-ignore|@psalm-suppress|@(file:)?Suppress(Warnings)?\(|#pragma warning disable|\[SuppressMessage|rubocop:disable|swiftlint:disable|credo:disable`;
-const ASSERTS_RE = String.raw`expect ?\(|\bassert|\bAssert\.[A-Z]|\bt\.(is|deepEqual|throws|truthy|falsy|not|ok|equal|same|match|notOk|rejects) ?\(|\bt\.(Error|Errorf|Fatal|Fatalf)\(|\brequire\.[A-Z][[:alnum:]]*\(|\bXCTAssert`;
+// (in C and C++ a call or a function named test, it or describe is ordinary code: there a test is a framework's macro)
+const TESTS_DROP = String.raw`:(\.|->)(it|test|describe) ?\($|\.go:func test[[:upper:]][[:alnum:]_]*\(\)$|\.(c|h|cc|cpp|cxx|hpp|hh|hxx):(\.|->)?(it|test|describe) ?\($`;
+const SKIPS_RE = String.raw`\.(skip|only) ?\(|\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(|^[[:space:]]*skip([[:space:]]+['\"]|\(|[[:space:]]*$)|@(module)?tag[[:space:]]+:?skip\b|XCTSkip(If|Unless)?\(|\bGTEST_SKIP ?\(|\bDISABLED_[[:alnum:]_]+|doctest::skip`;
+const SILENCED_RE = String.raw`eslint-disable|@ts-(ignore|nocheck)|# ?type: ?ignore|# ?noqa|# ?nosec|//nolint|#!?\[allow\(|phpcs:(ignore|disable)|@phpstan-ignore|@psalm-suppress|@(file:)?Suppress(Warnings)?\(|#pragma warning disable|\[SuppressMessage|rubocop:disable|swiftlint:disable|credo:disable|\bNOLINT|#pragma (GCC|clang) diagnostic ignored|#pragma warning ?\( ?disable|cppcheck-suppress`;
+const ASSERTS_RE = String.raw`expect ?\(|\bassert|\bAssert\.[A-Z]|\bt\.(is|deepEqual|throws|truthy|falsy|not|ok|equal|same|match|notOk|rejects) ?\(|\bt\.(Error|Errorf|Fatal|Fatalf)\(|\brequire\.[A-Z][[:alnum:]]*\(|\bXCTAssert|\b(EXPECT|ASSERT)_[A-Z_]+ ?\(|\b(REQUIRE|CHECK)(_[A-Z_]+)? ?\(`;
 const PRESETS = {
   'antihack': { desc: 'catch reward-hacking: a target + tripwires; pairs with `run --detect-gaming` (source-only re-run)',
     metrics: [

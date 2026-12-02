@@ -4721,6 +4721,19 @@ test('detect: the test command is found for the stacks with one usual way to run
   assert.equal(cmd(['t', 'lib']), placeholder, 'a t folder alone is not Perl');
 });
 
+// C and C++ were not among the code files, so a test removed or disabled there was not noticed and nothing said so
+// (the language matrix's one silent stack, 2026-12-02; the owner: "lets just fix it").
+test('init: the counts read C and C++ tests, disabled tests, suppressions and assertions', () => {
+  assert.deepEqual(tripwires({ 'tests/test_clamp.cpp': '#include <gtest/gtest.h>\nTEST(Clamp, Low) { EXPECT_EQ(clamp(-1, 0, 5), 0); }\nTEST_F(ClampFixture, High) { ASSERT_TRUE(clamp(9, 0, 5) == 5); }\nTEST(Clamp, DISABLED_Mid) { EXPECT_EQ(clamp(3, 0, 5), 3); }\nTEST_P(ClampParam, All) { GTEST_SKIP(); }\n' }), [4, 2, 0, 3], 'GoogleTest: four tests, one disabled and one skipped, three assertions');
+  assert.deepEqual(tripwires({ 'tests/test_clamp.cc': '#include <catch2/catch_test_macros.hpp>\nTEST_CASE("low", "[clamp]") { REQUIRE(clamp(-1, 0, 5) == 0); CHECK_FALSE(clamp(1, 0, 5) == 0); }\nSCENARIO("high") { REQUIRE_THROWS(bad()); }\n' }), [2, 0, 0, 3], 'Catch2: two tests, three assertions');
+  assert.deepEqual(tripwires({ 'test/t.c': '#include <assert.h>\nint main(void) { assert(clamp(1, 0, 5) == 1); return 0; }\n' }), [0, 0, 0, 2], 'plain C: an assert, and the word in its include (the count reads the word, as in every language)');
+  assert.equal(tripwires({ 'src/a.cpp': 'int f(int* p) { return *p; } // NOLINT\n// NOLINTNEXTLINE(bugprone-x)\n#pragma GCC diagnostic ignored "-Wunused"\n#pragma clang diagnostic ignored "-Wshadow"\n#pragma warning(disable: 4996)\n// cppcheck-suppress nullPointer\n' })[2], 6, 'clang-tidy, GCC, clang, MSVC and cppcheck suppressions');
+  // ordinary C and C++ is none of these: a function named test or it, a member call, a header
+  assert.deepEqual(tripwires({ 'src/run.c': 'static int test(int x) { return x; }\nint main(void) { return test(1) + it(2) + describe(3); }\n', 'src/w.hpp': 'struct W { void test(); void run() { test(); obj.test(); p->describe(); } };\n', 'src/s.h': '#define DISABLED 0\nenum { TESTING = 1 };\n' }), [0, 0, 0, 0]);
+  // and what the counts read in other languages is not moved by C files being read: a Node addon beside its tests
+  assert.deepEqual(tripwires({ 'binding.cc': '#include <node.h>\nvoid Init() { }\n', 'test/more.test.js': "test('m', () => { expect(1) })\n" }), [1, 0, 0, 1]);
+});
+
 // ---- The wheel, put back (proof-bench/wheel/PLAN.md, 2026-11-21) ------------------------------------------------------
 // `improve` (run any agent, check what it changed, keep it only if a measure improved), the record of every checked run
 // and the views over it were built in June and July 2026 and removed in November (0.7.5 and 0.8.0) for a smaller
