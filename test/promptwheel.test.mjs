@@ -4688,6 +4688,39 @@ test('init: a PHPUnit project gets `composer install` as its setup, so the clean
   assert.equal(cfg.metrics.find((m) => m.name === 'tests_pass').cmd, 'vendor/bin/phpunit'); assert.match(String(cfg.setup), /^composer install /); assert.ok(!(cfg.linkDirs || []).includes('vendor'));
 });
 
+// "try to get all" (the owner, 2026-12-02): every stack with one usual way to run its tests, and, where the stack is
+// not known, the repo's own `test` target. None of these was run by us with its real toolchain: the command is the
+// stack's documented one, and the contract's first check says at once if it does not run.
+test('detect: the test command is found for the stacks with one usual way to run tests, and for a repo\'s own test target', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-all-')); const none = probe([]);
+  const cmd = (files, text) => detectTestCmd(d, stackOf(files, text), none);
+  const placeholder = cmd([]);
+  assert.equal(cmd(['deno.json']), 'deno test'); assert.equal(cmd(['deno.jsonc', 'package.json'], { 'package.json': '{}' }), 'deno test');
+  assert.equal(cmd(['bun.lock', 'package.json'], { 'package.json': '{"name":"x"}' }), 'bun test'); assert.equal(cmd(['bun.lockb', 'package.json'], { 'package.json': '{"scripts":{"test":"bun test"}}' }), 'npm test --silent', 'a test script is the project\'s own word');
+  assert.equal(cmd(['pubspec.yaml'], { 'pubspec.yaml': 'name: x\ndependencies:\n  path: ^1.9.0\n' }), 'dart test'); assert.equal(cmd(['pubspec.yaml'], { 'pubspec.yaml': 'dependencies:\n  flutter:\n    sdk: flutter\n' }), 'flutter test');
+  assert.equal(cmd(['build.sbt']), 'sbt test'); assert.equal(cmd(['stack.yaml', 'x.cabal']), 'stack test'); assert.equal(cmd(['x.cabal']), 'cabal test'); assert.equal(cmd(['cabal.project']), 'cabal test');
+  assert.equal(cmd(['project.clj']), 'lein test'); assert.equal(cmd(['dune-project']), 'dune test'); assert.equal(cmd(['rebar.config']), 'rebar3 eunit');
+  assert.equal(cmd(['build.zig']), 'zig build test'); assert.equal(cmd(['shard.yml']), 'crystal spec'); assert.equal(cmd(['x.nimble']), 'nimble test'); assert.equal(cmd(['gleam.toml']), 'gleam test');
+  assert.equal(cmd(['Makefile.PL', 't']), 'prove -lr t'); assert.equal(cmd(['cpanfile', 't']), 'prove -lr t');
+  assert.equal(cmd(['DESCRIPTION', 'tests'], { 'DESCRIPTION': 'Package: x\nSuggests: testthat\n' }), 'Rscript -e "testthat::test_local(stop_on_failure = TRUE)"');
+  assert.equal(cmd(['Project.toml', 'test'], { 'Project.toml': 'name = "X"\nuuid = "0"\n' }), 'julia --project -e "using Pkg; Pkg.test()"');
+  assert.equal(cmd(['.busted']), 'busted'); assert.equal(cmd(['MODULE.bazel']), 'bazel test //...'); assert.equal(cmd(['WORKSPACE']), 'bazel test //...');
+  assert.equal(cmd(['meson.build'], { 'meson.build': "project('x', 'c')\ntest('t', exe)\n" }), 'meson setup build && meson test -C build');
+  assert.equal(cmd(['composer.json'], { 'composer.json': '{"require-dev":{"pestphp/pest":"^3"}}' }), 'vendor/bin/pest');
+  // the repo's own test target, where the stack is not known
+  assert.equal(cmd(['Makefile'], { Makefile: 'build:\n\tcc x.c\n\ntest: build\n\t./run-tests\n' }), 'make test');
+  assert.equal(cmd(['GNUmakefile'], { GNUmakefile: '.PHONY: check\ncheck:\n\t./t\n' }), 'make check');
+  assert.equal(cmd(['justfile'], { justfile: 'build:\n  cargo build\n\ntest *args:\n  ./t {{args}}\n' }), 'just test');
+  assert.equal(cmd(['Taskfile.yml'], { 'Taskfile.yml': 'version: "3"\ntasks:\n  test:\n    cmds:\n      - ./t\n' }), 'task test');
+  // a known stack wins over the repo's Makefile; a Makefile with no test target is not enough
+  assert.equal(cmd(['Makefile', 'mix.exs'], { Makefile: 'test:\n\tmix test\n' }), 'mix test');
+  assert.equal(cmd(['Makefile'], { Makefile: 'build:\n\tcc x.c\ntests.o: tests.c\n\tcc -c tests.c\n' }), placeholder);
+  assert.equal(cmd(['meson.build'], { 'meson.build': "project('x', 'c')\n" }), placeholder, 'a Meson project with no test');
+  assert.equal(cmd(['DESCRIPTION']), placeholder, 'a DESCRIPTION file alone is not an R package with tests');
+  assert.equal(cmd(['Project.toml'], { 'Project.toml': 'name = "X"\n' }), placeholder, 'a Project.toml with no test folder');
+  assert.equal(cmd(['t', 'lib']), placeholder, 'a t folder alone is not Perl');
+});
+
 // ---- The wheel, put back (proof-bench/wheel/PLAN.md, 2026-11-21) ------------------------------------------------------
 // `improve` (run any agent, check what it changed, keep it only if a measure improved), the record of every checked run
 // and the views over it were built in June and July 2026 and removed in November (0.7.5 and 0.8.0) for a smaller

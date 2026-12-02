@@ -2114,6 +2114,32 @@ function otherStackTestCmd({ has, read, list }) {
   if (ruby && (has('.rspec') || has('spec'))) return has('Gemfile') ? 'bundle exec rspec' : 'rspec';
   if (ruby && has('Rakefile') && has('test')) return has('Gemfile') ? 'bundle exec rake test' : 'rake test';
   if (has('CMakeLists.txt') && /\b(enable_testing|add_test|gtest_discover_tests|catch_discover_tests)\s*\(|include\s*\(\s*CTest\s*\)/.test(text('CMakeLists.txt'))) return CMAKE_TEST;
+  // "try to get all" (the owner, 2026-12-02): the stacks with one usual way to run their tests. Not run by us with
+  // their real toolchains: each is the stack's documented command, and the contract's first check says if it does not run.
+  if (has('composer.json') && /"pestphp\/pest"/.test(text('composer.json'))) return 'vendor/bin/pest';
+  if (has('deno.json') || has('deno.jsonc')) return 'deno test';
+  if (has('bun.lock') || has('bun.lockb')) return 'bun test';
+  if (has('pubspec.yaml')) return /^\s*sdk:\s*flutter\b/m.test(text('pubspec.yaml')) ? 'flutter test' : 'dart test';
+  if (has('build.sbt')) return 'sbt test';
+  if (has('stack.yaml')) return 'stack test';
+  if (has('cabal.project') || names.some((n) => /\.cabal$/.test(n))) return 'cabal test';
+  if (has('project.clj')) return 'lein test';
+  if (has('dune-project')) return 'dune test';
+  if (has('rebar.config')) return 'rebar3 eunit';
+  if (has('build.zig')) return 'zig build test';
+  if (has('shard.yml')) return 'crystal spec';
+  if (names.some((n) => /\.nimble$/.test(n))) return 'nimble test';
+  if (has('gleam.toml')) return 'gleam test';
+  if ((has('Makefile.PL') || has('Build.PL') || has('cpanfile')) && has('t')) return 'prove -lr t';
+  if (has('DESCRIPTION') && has('tests') && /testthat/.test(text('DESCRIPTION'))) return 'Rscript -e "testthat::test_local(stop_on_failure = TRUE)"';
+  if (has('Project.toml') && has('test') && /^\s*uuid\s*=/m.test(text('Project.toml'))) return 'julia --project -e "using Pkg; Pkg.test()"';
+  if (has('.busted')) return 'busted';
+  if (has('MODULE.bazel') || has('WORKSPACE') || has('WORKSPACE.bazel')) return 'bazel test //...';
+  if (has('meson.build') && /^\s*test\s*\(/m.test(text('meson.build'))) return 'meson setup build && meson test -C build';
+  // The stack is not known: the repo's own test target, if it has one. A target is a line that begins with its name.
+  for (const mk of ['GNUmakefile', 'makefile', 'Makefile']) if (has(mk)) { const t = text(mk); if (/^test\s*:(?!=)/m.test(t)) return 'make test'; if (/^check\s*:(?!=)/m.test(t)) return 'make check'; }
+  for (const jf of ['justfile', 'Justfile', '.justfile']) if (has(jf) && /^test\b[^\n]*:/m.test(text(jf))) return 'just test';
+  for (const tf of ['Taskfile.yml', 'Taskfile.yaml']) if (has(tf) && /^\s{2}test:\s*$/m.test(text(tf))) return 'task test';
   return '';
 }
 function detectTestCmd(repo, { has, read, list } = stackAt(repo), probe = realProbe) {
