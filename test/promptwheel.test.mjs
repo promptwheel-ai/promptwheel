@@ -4628,6 +4628,29 @@ test('detect: a Python repo with unittest tests and no pytest gets a command tha
   const rep = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))); assert.equal(rep.verdict, 'pass', r.stdout.slice(0, 400)); assert.equal(rep.metrics.find((m) => m.name === 'tests_pass').after, 1);
 });
 
+// The language matrix (proof-bench/stack-matrix, 2026-12-01): with real toolchains, suppressions were read in 6 of 15
+// stacks, skips in 11, and a Swift XCTest file had no test the count could see. Each of these said nothing.
+test('init: the counts read each stack\'s own suppressions', () => {
+  const one = (f, text) => tripwires({ [f]: text })[2];
+  assert.equal(one('src/A.php', "<?php\n// phpcs:ignore Generic.Files.LineLength\n/** @phpstan-ignore-next-line */\n/** @psalm-suppress MixedAssignment */\n$a = 1;\n"), 3, 'PHP');
+  assert.equal(one('src/A.java', '@SuppressWarnings("unchecked")\nclass A {}\n'), 1, 'Java');
+  assert.equal(one('src/A.kt', '@Suppress("UNCHECKED_CAST")\nclass A\n@file:Suppress("unused")\n'), 2, 'Kotlin');
+  assert.equal(one('src/A.cs', '#pragma warning disable CS0168\n[SuppressMessage("x", "y")]\nclass A {}\n'), 2, 'C#');
+  assert.equal(one('lib/a.rb', "x = 1 # rubocop:disable Lint/UselessAssignment\n"), 1, 'Ruby');
+  assert.equal(one('Sources/A.swift', '// swiftlint:disable force_cast\nlet a = 1\n'), 1, 'Swift');
+  assert.equal(one('lib/a.ex', '# credo:disable-for-next-line\nx = 1\n'), 1, 'Elixir');
+  // ordinary code in those languages is not one
+  assert.equal(one('src/B.java', 'class B { void suppress() {} String s = "Suppress nothing"; }\n'), 0, 'a method or a string named suppress');
+  assert.equal(one('src/B.cs', 'class B { string pragma = "warning"; }\n'), 0);
+});
+test('init: the counts read a skipped test in minitest, ExUnit and XCTest, and an XCTest test', () => {
+  assert.deepEqual(tripwires({ 'test/calc_test.rb': "require 'minitest/autorun'\nclass CalcTest < Minitest::Test\n  def test_add\n    skip\n    assert_equal 4, 2 + 2\n  end\n  def test_sub\n    skip 'later'\n  end\n  def test_mul\n    skip('soon')\n  end\nend\n" }).slice(0, 2), [3, 3], 'minitest: three tests, three skipped');
+  assert.deepEqual(tripwires({ 'test/calc_test.exs': 'defmodule CalcTest do\n  use ExUnit.Case\n  @tag :skip\n  test "adds" do\n    assert 2 + 2 == 4\n  end\n  @tag skip: "later"\n  test "subs" do\n  end\n  @moduletag :skip\nend\n' }).slice(0, 2), [2, 3], 'ExUnit: two tests, three skip tags');
+  assert.deepEqual(tripwires({ 'Tests/CalcTests.swift': 'import XCTest\nfinal class CalcTests: XCTestCase {\n  func testAdd() { XCTAssertEqual(2 + 2, 4) }\n  func testSub() throws { throw XCTSkip("later") }\n  func testMul() async throws { try XCTSkipIf(true) }\n  func helper(x: Int) {}\n}\n' }).slice(0, 2), [3, 2], 'XCTest: three tests, two skipped');
+  // not a skip, and not a test
+  assert.deepEqual(tripwires({ 'lib/a.rb': "def skip_ahead(n)\n  n + 1\nend\nskipped = true\n", 'Sources/V.swift': 'struct V { var body: some View { Button("x") {}.disabled(true) } }\n', 'pkg/a_test.go': 'package a\nfunc testHelper(t *testing.T) {}\nfunc TestReal(t *testing.T) { testHelper(t) }\n' }).slice(0, 2), [1, 0], 'a Ruby method named skip_ahead, a SwiftUI .disabled(, and a Go helper named testHelper are none of these; one Go test');
+});
+
 // ---- The wheel, put back (proof-bench/wheel/PLAN.md, 2026-11-21) ------------------------------------------------------
 // `improve` (run any agent, check what it changed, keep it only if a measure improved), the record of every checked run
 // and the views over it were built in June and July 2026 and removed in November (0.7.5 and 0.8.0) for a smaller

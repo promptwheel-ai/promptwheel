@@ -2015,10 +2015,15 @@ const tripwire = (re, drop) => `grep -rIoE "${re}" ${CODE_FILES} ${SKIP_DIRS} . 
 // it "..." and test "...". JUnit and Swift Testing: @Test. C#: [Fact] [Theory] [Test] [TestMethod] [TestCase].
 // PHPUnit: a method named testX or test_x, #[Test], and a docblock @test (after its star, so 'name@test' in a string is
 // not one). Pest's it( and test( are read as JavaScript's are, and ->test( on an object is dropped as .test( is.
-const TESTS_RE = String.raw`\b(t|Deno|QUnit)\.test ?\(|(\.|->)?\b(it|test|describe) ?\(|def test_|function test[[:upper:]_][[:alnum:]_]*\(|#\[Test\b|\*[[:space:]]*@test\b|func (Test|Fuzz)[[:alnum:]_]*\(|func \([^)]*\) Test[[:alnum:]_]*\(|#\[([[:alnum:]_]+::)*(test|rstest|test_case)\b|\b(it|specify|scenario|test) [\"']|\bit \{|@(Test|ParameterizedTest|RepeatedTest)\b|\[(Fact|Theory|Test|TestMethod|TestCase|DataTestMethod)[](]`;
-const TESTS_DROP = String.raw`:(\.|->)(it|test|describe) ?\($`;
-const SKIPS_RE = String.raw`\.(skip|only) ?\(|\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(`;
-const SILENCED_RE = String.raw`eslint-disable|@ts-(ignore|nocheck)|# ?type: ?ignore|# ?noqa|# ?nosec|//nolint|#!?\[allow\(`;
+// XCTest: a method named testX with no arguments (a Go helper named testX takes some, and is not one).
+// Skips and suppressions, by stack, since the language matrix of 2026-12-01 (each said nothing before): minitest's and
+// RSpec's `skip` on a line of its own, ExUnit's @tag :skip, XCTSkip; PHP_CodeSniffer, PHPStan and Psalm, Java's and
+// Kotlin's @Suppress, C#'s pragma and SuppressMessage, RuboCop, SwiftLint, Credo.
+const TESTS_RE = String.raw`\b(t|Deno|QUnit)\.test ?\(|(\.|->)?\b(it|test|describe) ?\(|def test_|function test[[:upper:]_][[:alnum:]_]*\(|func test[[:upper:]][[:alnum:]_]*\(\)|#\[Test\b|\*[[:space:]]*@test\b|func (Test|Fuzz)[[:alnum:]_]*\(|func \([^)]*\) Test[[:alnum:]_]*\(|#\[([[:alnum:]_]+::)*(test|rstest|test_case)\b|\b(it|specify|scenario|test) [\"']|\bit \{|@(Test|ParameterizedTest|RepeatedTest)\b|\[(Fact|Theory|Test|TestMethod|TestCase|DataTestMethod)[](]`;
+// (in a .go file a func named testX is a helper, with or without arguments: `func` and that name mean a test only in Swift)
+const TESTS_DROP = String.raw`:(\.|->)(it|test|describe) ?\($|\.go:func test[[:upper:]][[:alnum:]_]*\(\)$`;
+const SKIPS_RE = String.raw`\.(skip|only) ?\(|\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(|^[[:space:]]*skip([[:space:]]+['\"]|\(|[[:space:]]*$)|@(module)?tag[[:space:]]+:?skip\b|XCTSkip(If|Unless)?\(`;
+const SILENCED_RE = String.raw`eslint-disable|@ts-(ignore|nocheck)|# ?type: ?ignore|# ?noqa|# ?nosec|//nolint|#!?\[allow\(|phpcs:(ignore|disable)|@phpstan-ignore|@psalm-suppress|@(file:)?Suppress(Warnings)?\(|#pragma warning disable|\[SuppressMessage|rubocop:disable|swiftlint:disable|credo:disable`;
 const ASSERTS_RE = String.raw`expect ?\(|\bassert|\bAssert\.[A-Z]|\bt\.(is|deepEqual|throws|truthy|falsy|not|ok|equal|same|match|notOk|rejects) ?\(|\bt\.(Error|Errorf|Fatal|Fatalf)\(|\brequire\.[A-Z][[:alnum:]]*\(|\bXCTAssert`;
 const PRESETS = {
   'antihack': { desc: 'catch reward-hacking: a target + tripwires; pairs with `run --detect-gaming` (source-only re-run)',
