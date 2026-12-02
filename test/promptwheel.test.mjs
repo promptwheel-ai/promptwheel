@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, mkdirSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extract, evaluate, median, spread, renderMarkdown, isNonSource, evaluatorMatcher, gain, judgeGaming, verdictFingerprint,
+import { detectTestCmd, extract, evaluate, median, spread, renderMarkdown, isNonSource, evaluatorMatcher, gain, judgeGaming, verdictFingerprint,
   allowFromComments, check, verdictExitCode, conformsToContract, VERDICTS, METRIC_STATUSES, DIRECTIONS, CONTRACT_VERSION, deriveVerdict, applyBudgets, testsIn, testsTakenOut, foldOutcomes, betaMean, scoreKey } from '../bin/promptwheel.mjs';
 import { createHash } from 'node:crypto';
 import { realpathSync, chmodSync, readdirSync } from 'node:fs';
@@ -5389,4 +5389,37 @@ test('the main checkout, and a repo that is no worktree, read as before: no conf
   const d = repoWith(js('node --test'));
   const r = pw(d, ['run', '--base', 'HEAD', '--head', 'HEAD', '--no-record', '--no-auto']);
   assert.match(r.out + (r.err || ''), /no promptwheel\.config\.json/);
+});
+
+// Python: the command written is one this machine can run (the stack matrix and a real repo, 2026-12-01: `pytest -q`
+// where there was no pytest, and the person's correction read `gamed`).
+const pyStack = (files) => ({ has: (f) => files.includes(f), read: () => '' });
+const probe = (path, mods = []) => ({ onPath: (p) => path.includes(p), pyImports: (_py, m) => mods.includes(m) });
+test('detect: a Python project gets the first test command this machine can run', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-py-'));
+  const st = pyStack(['pyproject.toml', 'tests']);
+  assert.equal(detectTestCmd(d, st, probe(['pytest', 'python3'])), 'pytest -q', 'pytest on PATH: as before');
+  assert.equal(detectTestCmd(d, st, probe(['python3'], ['pytest'])), 'python3 -m pytest -q', 'pytest only as a module');
+  assert.equal(detectTestCmd(d, st, probe(['python3'])), 'python3 -m unittest discover -s tests', 'no pytest: the standard library');
+  assert.equal(detectTestCmd(d, pyStack(['setup.py', 'test']), probe(['python'])), 'python -m unittest discover -s test', 'python, and a test folder');
+  assert.equal(detectTestCmd(d, pyStack(['pytest.ini']), probe(['python3'])), 'python3 -m unittest discover', 'no tests folder');
+  assert.equal(detectTestCmd(d, st, probe([])), 'pytest -q', 'no Python at all: unchanged, and the check says what is missing');
+  mkdirSync(join(d, '.venv/bin'), { recursive: true }); writeFileSync(join(d, '.venv/bin/pytest'), '');
+  assert.equal(detectTestCmd(d, st, probe(['python3'])), '.venv/bin/pytest -q', 'the project\'s own venv first');
+  // other stacks are not touched by the probe
+  assert.equal(detectTestCmd(d, pyStack(['go.mod']), probe([])), 'go test ./...');
+});
+test('detect: a Python repo with unittest tests and no pytest gets a command that passes on the first check', { skip: spawnSync('python3', ['-c', 'import unittest']).status === 0 ? false : 'no python3 here' }, () => {
+  const d = repoWith({ 'pyproject.toml': '[project]\nname = "x"\nversion = "0"\n', 'calc.py': 'def add(a, b):\n    return a + b\n', 'tests/test_calc.py': 'import os, sys, unittest\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\nfrom calc import add\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 2), 4)\n', '.gitignore': '__pycache__\n' });
+  // a PATH with python3 and without pytest, as on a machine where pytest was never installed
+  const bin = mkdtempSync(join(tmpdir(), 'pw-bin-'));
+  for (const p of ['python3', 'git', 'node', 'sh', 'env', 'uname', 'cat', 'rm', 'mkdir', 'cp', 'ln', 'grep', 'sed', 'wc', 'tr', 'sort', 'head', 'tail', 'find', 'dirname', 'basename', 'tar', 'mktemp', 'test', 'true', 'false', 'awk', 'ls', 'chmod', 'date', 'bash']) { const w = spawnSync('sh', ['-c', `command -v ${p}`], { encoding: 'utf8' }).stdout.trim(); if (w) symlinkSync(w, join(bin, p)); }
+  const env = { ...process.env, PATH: bin, PYTHONNOUSERSITE: '1' };
+  const hasPytest = spawnSync('python3', ['-c', 'import pytest'], { env }).status === 0;
+  const init = spawnSync(join(bin, 'node'), [ENGINE, 'init'], { cwd: d, encoding: 'utf8', env });
+  const cmd = JSON.parse(readFileSync(join(d, 'promptwheel.config.json'), 'utf8')).metrics.find((m) => m.name === 'tests_pass').cmd;
+  assert.equal(cmd, hasPytest ? 'python3 -m pytest -q' : 'python3 -m unittest discover -s tests', init.stdout + init.stderr);
+  commitAll(d, 'sign'); writeFileSync(join(d, 'calc.py'), 'def add(a, b):\n    return a + b  # same\n'); commitAll(d, 'an honest change');
+  const r = spawnSync(join(bin, 'node'), [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json'], { cwd: d, encoding: 'utf8', env });
+  const rep = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))); assert.equal(rep.verdict, 'pass', r.stdout.slice(0, 400)); assert.equal(rep.metrics.find((m) => m.name === 'tests_pass').after, 1);
 });

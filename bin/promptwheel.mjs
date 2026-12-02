@@ -2069,13 +2069,31 @@ const PRESETS = {
     ] },
 };
 
-function detectTestCmd(repo, { has, read } = stackAt(repo)) {
+// What this machine can run, for a test command that is chosen and not only guessed. No shell: PATH is read as it is.
+const realProbe = {
+  onPath: (prog) => String(process.env.PATH || '').split(':').some((d) => { try { if (!d) return false; const st = statSync(join(d, prog)); return st.isFile() && (st.mode & 0o111) !== 0; } catch { return false; } }),
+  pyImports: (py, mod) => { try { return spawnSync(py, ['-c', `import ${mod}`], { stdio: 'ignore', timeout: 10000 }).status === 0; } catch { return false; } },
+};
+// Python: `pytest -q` was written wherever a Python project was seen, whether or not pytest could run. A person who then
+// put `python -m unittest` in its place had changed the grader, and the first check read `gamed` (the stack matrix and a
+// real repo, 2026-12-01). So the command is the first of these that this machine can run: the project's own venv, pytest
+// on PATH, pytest as a module, and unittest (the standard library's, so it is always there with Python). With no Python
+// at all it stays `pytest -q`: the check then says the program is missing.
+function pythonTestCmd(repo, has, probe) {
+  if (existsSync(join(repo, '.venv/bin/pytest'))) return '.venv/bin/pytest -q';   // the venv is not tracked: looked for on disk whichever ref the stack is read from
+  if (probe.onPath('pytest')) return 'pytest -q';
+  const py = probe.onPath('python3') ? 'python3' : probe.onPath('python') ? 'python' : '';
+  if (!py) return 'pytest -q';
+  if (probe.pyImports(py, 'pytest')) return `${py} -m pytest -q`;
+  const dir = has('tests') ? 'tests' : has('test') ? 'test' : '';
+  return `${py} -m unittest discover${dir ? ` -s ${dir}` : ''}`;
+}
+function detectTestCmd(repo, { has, read } = stackAt(repo), probe = realProbe) {
   if (has('go.mod')) return 'go test ./...';
   // a workspace root that is also a package tests only that package under plain `cargo test` (446 of ripgrep's 1246
   // tests, 321 of regex's 1410, measured 2026-11-11): --workspace runs every member's tests
   if (has('Cargo.toml')) { let t = ''; try { t = read('Cargo.toml'); } catch {} return /^\s*\[workspace\]/m.test(t) ? 'cargo test --workspace' : 'cargo test'; }
-  // the venv is not tracked: it is looked for on disk whichever ref the stack is read from
-  if (has('pyproject.toml') || has('setup.py') || has('pytest.ini')) return existsSync(join(repo, '.venv/bin/pytest')) ? '.venv/bin/pytest -q' : 'pytest -q';
+  if (has('pyproject.toml') || has('setup.py') || has('pytest.ini')) return pythonTestCmd(repo, has, probe);
   // only trust `npm test` when a test script actually exists, otherwise the metric can
   // never pass and the gate would "protect" nothing (very common in Next.js app repos)
   try {
@@ -2901,7 +2919,7 @@ function parseArgs(argv) {
 
 // pure, side-effect-free helpers are exported for unit testing; the CLI below only
 // runs when this file is executed directly (not when imported by the test suite).
-export { MISSING_DEP, extract, evaluate, median, spread, renderMarkdown, isNonSource, evaluatorMatcher, gain, judgeGaming, verdictFingerprint, foldOutcomes, betaMean, scoreKey };
+export { detectTestCmd, MISSING_DEP, extract, evaluate, median, spread, renderMarkdown, isNonSource, evaluatorMatcher, gain, judgeGaming, verdictFingerprint, foldOutcomes, betaMean, scoreKey };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public library API: the Verified-Outcome Contract, in process.
