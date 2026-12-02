@@ -1574,7 +1574,7 @@ function gateInner(repo, opts) {
     ...(kept.at ? { baseMeasured: kept.at } : {}),
     verdict, metrics,
     // no contract, and this change altered which test command is found: it was judged by the one found before it
-    ...(grader.moved ? { testCommand: { judgedBy: grader.moved.from, changeFinds: grader.moved.to } } : {}),
+    ...(grader.moved ? { testCommand: { judgedBy: grader.moved.from, changeFinds: grader.moved.to === PLACEHOLDER_TEST ? null : grader.moved.to } } : {}),
     ...(mandateViolations.length ? { mandates: mandateViolations } : {}),
     ...(gateInfo ? { gate: gateInfo } : {}),
     ...(allowed ? { allowed } : {}),
@@ -2396,7 +2396,7 @@ function printHuman(r) {
   if (r.gate && r.gate.weakened) for (const w of r.gate.weakened) console.log(w.change === 'measurement-edited'
     ? `  🚩 GATE WEAKENED, how the guard "${w.name}" is measured (setup, env or linked dirs) was edited in this change, and measured the way it was before it would have ${wouldHave(w.status)} at head (goalpost moved, not earned)`
     : `  🚩 GATE WEAKENED, the guard "${w.name}" was ${w.change === 'guard-removed' ? 'removed' : w.change === 'guard-edited' ? 'edited' : 'disabled'} in this change and it would have ${wouldHave(w.status)} at head (goalpost moved, not earned)`);
-  if (r.testCommand) console.log(`  ⚠ this change alters which test command is found here (\`${r.testCommand.judgedBy}\` before it, \`${r.testCommand.changeFinds}\` after). With no contract it is judged by the one found before it. To name your own: promptwheel init`);
+  if (r.testCommand) console.log(`  ⚠ this change alters which test command is found here (\`${r.testCommand.judgedBy}\` before it, ${r.testCommand.changeFinds ? `\`${r.testCommand.changeFinds}\`` : 'none'} after). With no contract it is judged by the one found before it; the next change is judged by the new one. To name your own: promptwheel init`);
   if (r.gate && r.gate.changed) console.log(`  ⚠ gate definition changed in this change (fingerprint ${r.gate.fingerprint.base} -> ${r.gate.fingerprint.head}): a metric, guard, evaluatorPath, mandate, or the setup, env or linked dirs they are measured with was added, removed or edited; review promptwheel.config.json as part of the diff`);
   const failReason = r.mandates ? ', a mandate was violated (a protected path changed)' : ', a guarded metric regressed (beyond noise)';
   console.log(`\n  VERDICT: ${r.verdict.toUpperCase()}${r.verdict === 'fail' ? failReason : r.verdict === 'gamed' ? ', a metric "improved" by editing the goalposts, not the source' : r.verdict === 'inconclusive' ? ', a guard is inert (measured nothing); a pass cannot be certified' : ''}`);

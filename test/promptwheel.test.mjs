@@ -4795,7 +4795,13 @@ test('no contract: a change that alters which test command is found is judged by
   const rep = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
   assert.notEqual(rep.verdict, 'pass', 'the change is not judged by the command it brought'); assert.equal(rep.testCommand.judgedBy, 'npm test --silent'); assert.match(rep.testCommand.changeFinds, /pytest|unittest/);
   const h = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record'], { cwd: d, encoding: 'utf8' });
-  assert.match(`${h.stdout}${h.stderr}`, /this change alters which test command is found here \(`npm test --silent` before it, `[^`]+` after\)\. With no contract it is judged by the one found before it\./);
+  assert.match(`${h.stdout}${h.stderr}`, /this change alters which test command is found here \(`npm test --silent` before it, `[^`]+` after\)\. With no contract it is judged by the one found before it; the next change is judged by the new one\./);
+  // a change after which nothing is found: the line says none, not the placeholder's own text
+  const e = repoWith({ 'package.json': JSON.stringify({ name: 'a', scripts: { test: 'node --test' } }), 'src/a.js': 'exports.f = () => 2\n', 'test/a.test.js': NODE_TEST("require('../src/a.js').f(), 2") });
+  writeFileSync(join(e, 'package.json'), JSON.stringify({ name: 'a' })); commitAll(e, 'the test script goes');
+  const g = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record'], { cwd: e, encoding: 'utf8' });
+  const line = `${g.stdout}${g.stderr}`.split('\n').find((l) => l.includes('alters which test command')) || '';
+  assert.match(line, /\(`npm test --silent` before it, none after\)/); assert.doesNotMatch(line, /set your test command/);
 });
 test('no contract: a change that brings a repo its first tests is judged by its own command, and one that leaves the files alone says nothing', () => {
   const d = repoWith({ 'src/a.js': 'exports.f = () => 2\n' });
