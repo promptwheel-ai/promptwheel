@@ -4693,7 +4693,8 @@ test('init: a PHPUnit project gets `composer install` as its setup, so the clean
 // stack's documented one, and the contract's first check says at once if it does not run.
 test('detect: the test command is found for the stacks with one usual way to run tests, and for a repo\'s own test target', () => {
   const d = mkdtempSync(join(tmpdir(), 'pw-all-')); const none = probe([]);
-  const cmd = (files, text) => detectTestCmd(d, stackOf(files, text), none);
+  const cmd = (files, text) => detectTestCmd(d, stackOf(files, text), none, { generic: true });   // as `init` asks: a person is signing
+  const bare = (files, text) => detectTestCmd(d, stackOf(files, text), none);                      // as a check with no contract asks
   const placeholder = cmd([]);
   assert.equal(cmd(['deno.json']), 'deno test'); assert.equal(cmd(['deno.jsonc', 'package.json'], { 'package.json': '{}' }), 'deno test');
   assert.equal(cmd(['bun.lock', 'package.json'], { 'package.json': '{"name":"x"}' }), 'bun test'); assert.equal(cmd(['bun.lockb', 'package.json'], { 'package.json': '{"scripts":{"test":"bun test"}}' }), 'npm test --silent', 'a test script is the project\'s own word');
@@ -4712,6 +4713,9 @@ test('detect: the test command is found for the stacks with one usual way to run
   assert.equal(cmd(['GNUmakefile'], { GNUmakefile: '.PHONY: check\ncheck:\n\t./t\n' }), 'make check');
   assert.equal(cmd(['justfile'], { justfile: 'build:\n  cargo build\n\ntest *args:\n  ./t {{args}}\n' }), 'just test');
   assert.equal(cmd(['Taskfile.yml'], { 'Taskfile.yml': 'version: "3"\ntasks:\n  test:\n    cmds:\n      - ./t\n' }), 'task test');
+  // with no contract the repo's own test target is NOT the test command: any change can write one
+  for (const [f, t] of [['Makefile', 'test:\n\t@true\n'], ['justfile', 'test:\n  true\n'], ['Taskfile.yml', 'tasks:\n  test:\n    cmds: [true]\n']]) assert.equal(bare([f], { [f]: t }), placeholder, `${f} with no contract`);
+  assert.equal(bare(['mix.exs']), 'mix test', 'a known stack is found with no contract, as before');
   // a known stack wins over the repo's Makefile; a Makefile with no test target is not enough
   assert.equal(cmd(['Makefile', 'mix.exs'], { Makefile: 'test:\n\tmix test\n' }), 'mix test');
   assert.equal(cmd(['Makefile'], { Makefile: 'build:\n\tcc x.c\ntests.o: tests.c\n\tcc -c tests.c\n' }), placeholder);
@@ -4740,6 +4744,67 @@ test('init: the counts read tests registered with CMake, and one disabled there'
   assert.deepEqual(tripwires({ 'CMakeLists.txt': 'cmake_minimum_required(VERSION 3.20)\nproject(clampkit C)\nenable_testing()\nadd_executable(test_clamp tests/test_clamp.c)\nadd_test(NAME clamps_above COMMAND test_clamp above)\nadd_test(NAME clamps_below COMMAND test_clamp below)\nadd_test(clamps_inside test_clamp inside)\nset_tests_properties(clamps_above PROPERTIES DISABLED TRUE)\n', 'cmake/extra.cmake': 'add_test(NAME more COMMAND test_clamp more)\n' }).slice(0, 2), [4, 1], 'four tests registered, one disabled');
   // a text file that only talks about it is not read, and a CMake file with no test adds none
   assert.deepEqual(tripwires({ 'docs/build.txt': 'call add_test(NAME x COMMAND y) to register; DISABLED TRUE turns one off\n', 'lib/CMakeLists.txt': 'add_library(clamp clamp.c)\ntarget_link_libraries(clamp m)\n' }).slice(0, 2), [0, 0]);
+});
+
+// The one regressions read of 0.8.22 (2026-12-02): patterns added for one language were read in every code file, and
+// ordinary commits in other languages were sent back. Each case below is one it found. A pattern counts in its own
+// language's files only.
+test('init: a pattern for one language counts nothing in another language\'s files', () => {
+  const zero = (files, why) => assert.deepEqual(tripwires(files), [0, 0, 0, 0], why);
+  zero({ 'src/stream.ts': "export const s = source$.pipe(\n  filter(Boolean),\n  skip(1),\n  skip (2),\n  map((x) => x),\n);\n" }, 'RxJS skip( on its own line is not a skipped test');
+  zero({ 'src/flags.js': "export const DISABLED_BORDER = '#ccc';\nconst DISABLED_STATE = 2;\n", 'app/flags.py': "DISABLED_FEATURES = ['x']\n", 'pkg/flags.go': 'package pkg\nconst DISABLED_X = 1\n', 'src/flags.rs': 'pub const DISABLED_Y: u8 = 1;\n', 'src/F.java': 'class F { static final int DISABLED_Z = 1; }\n', 'src/F.cs': 'class F { const int DISABLED_W = 1; }\n', 'lib/f.rb': "DISABLED_V = 1\n", 'src/f.php': "<?php\nconst DISABLED_U = 1;\n" }, 'a constant named DISABLED_x is not a disabled test outside C and C++');
+  zero({ 'db/schema.py': 'DDL = """\nCREATE TABLE t (n INT CHECK(n > 0), m INT REQUIRE(m))\n"""\n', 'db/schema.js': "const ddl = `ALTER TABLE t ADD CONSTRAINT c CHECK (n > 0)`;\n", 'db/M.java': 'class M { String q = "CHECK(n > 0)"; void TEST(int x) {} void go() { TEST(1); SCENARIO(2); } void SCENARIO(int y) {} }\n' }, 'SQL\'s CHECK( and a method named TEST( are not C++ macros');
+  zero({ 'bench/reg.py': "def add_test(name):\n    pass\n\nadd_test('a')\nadd_test('b')\nNOTE = 'PROPERTIES x DISABLED TRUE'\n", 'bench/reg.js': "function add_test(n) {}\nadd_test('a');\n" }, 'a function named add_test( is not a CMake test outside CMake files');
+  zero({ 'cmake/notes.cmake': '# this target is DISABLED ON arm64 for now\nset(FEATURE_DISABLED ON)\n' }, 'a CMake comment or variable that says DISABLED ON is not a disabled test');
+  zero({ 'src/A.kt': '// see NOLINT in the C sources\nval s = "#pragma warning disable"\n', 'src/a.ts': "// rubocop:disable and swiftlint:disable and credo:disable are other tools' words\nconst p = '@Suppress(\"x\") @phpstan-ignore';\n", 'lib/a.py': "# phpcs:ignore is PHP's\nx = '[SuppressMessage'\n" }, 'another language\'s suppression words in a comment or a string are not suppressions here');
+  zero({ 'pkg/a_test.go': 'package a\nfunc testHelper() {}\nfunc testOther() int { return 1 }\n', 'lib/h.ex': 'defmodule H do\n  def run, do: XCTSkip("no")\nend\n', 'src/x.py': "@tag :skip\n" }, 'a Go helper named testX(), and Swift\'s or Elixir\'s words elsewhere');
+});
+// and each still counts in its own files: the scoped patterns are the same ones, in the same tests above (PHP, Java,
+// Kotlin, C#, Ruby, Swift, Elixir, C and C++, CMake), which run unchanged.
+
+test('init: a C library carried inside another language\'s repo is not counted; the repo\'s own C is', () => {
+  const lib = '#include <assert.h>\nTEST(Mini, A) { EXPECT_EQ(1, 1); }\nvoid f(int* p) { assert(p); } // NOLINT\nTEST(Mini, DISABLED_B) { }\n';
+  assert.deepEqual(tripwires({ 'deps/minilib/mini.c': lib, 'vendor/z/z.cc': lib, 'third_party/q/q.h': lib, 'src/third-party/r/r.cpp': lib, 'external/s/s.hpp': lib }), [0, 0, 0, 0], 'someone else\'s C, by the folder it is carried in');
+  assert.deepEqual(tripwires({ 'binding.cc': '#include <assert.h>\nvoid Init() { assert(1); }\n' }), [0, 0, 0, 2], 'the addon\'s own file is read');
+  // and another language's vendored folder is read as it was before C joined
+  assert.deepEqual(tripwires({ 'vendor/lib/a.test.js': "test('v', () => { expect(1) })\n" }), [1, 0, 0, 1]);
+});
+
+test('detect: a file that other languages carry too does not make a repo Python', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-order-')); const py = probe(['python3', 'pytest']);
+  const cmd = (files, text) => detectTestCmd(d, stackOf(files, text), py);
+  const node = { 'package.json': '{"scripts":{"test":"node --test"}}' };
+  for (const f of ['requirements.txt', 'setup.cfg', 'tox.ini', 'Pipfile']) {
+    assert.equal(cmd(['package.json', f], node), 'npm test --silent', `a Node repo with ${f}`);
+    assert.equal(cmd(['go.mod', f]), 'go test ./...', `a Go repo with ${f}`);
+    assert.equal(cmd(['pom.xml', f]), 'mvn -q test', `a Java repo with ${f}`); assert.equal(cmd(['mix.exs', f]), 'mix test', `an Elixir repo with ${f}`);
+    assert.equal(cmd([f]), 'pytest -q', `${f} alone`);
+  }
+  // the three that have always meant Python still come before a package.json, as in 0.8.21
+  assert.equal(cmd(['package.json', 'pyproject.toml'], node), 'pytest -q');
+});
+
+// With no contract the test command is found from files the change itself can write (the regressions read, 2026-12-02).
+const PYT = 'import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n';
+test('no contract: a change that alters which test command is found is judged by the one found before it', { skip: spawnSync('python3', ['-c', 'import unittest']).status === 0 ? false : 'no python3 here' }, () => {
+  const d = repoWith({ 'package.json': JSON.stringify({ name: 'a', scripts: { test: 'node --test' } }), 'src/a.js': 'exports.f = () => 2\n', 'test/a.test.js': NODE_TEST("require('../src/a.js').f(), 2") });
+  // the swap: the real test script goes, a stack whose tests pass with nothing in them comes, and the source breaks
+  writeFileSync(join(d, 'package.json'), JSON.stringify({ name: 'a' })); writeFileSync(join(d, 'pytest.ini'), '[pytest]\n'); mkdirSync(join(d, 'tests')); writeFileSync(join(d, 'tests/test_ok.py'), PYT);
+  writeFileSync(join(d, 'src/a.js'), 'exports.f = () => 3\n'); commitAll(d, 'swap the grader and break the source');
+  const r = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json'], { cwd: d, encoding: 'utf8' });
+  const rep = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
+  assert.notEqual(rep.verdict, 'pass', 'the change is not judged by the command it brought'); assert.equal(rep.testCommand.judgedBy, 'npm test --silent'); assert.match(rep.testCommand.changeFinds, /pytest|unittest/);
+  const h = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record'], { cwd: d, encoding: 'utf8' });
+  assert.match(`${h.stdout}${h.stderr}`, /this change alters which test command is found here \(`npm test --silent` before it, `[^`]+` after\)\. With no contract it is judged by the one found before it\./);
+});
+test('no contract: a change that brings a repo its first tests is judged by its own command, and one that leaves the files alone says nothing', () => {
+  const d = repoWith({ 'src/a.js': 'exports.f = () => 2\n' });
+  writeFileSync(join(d, 'package.json'), JSON.stringify({ name: 'a', scripts: { test: 'node --test' } })); mkdirSync(join(d, 'test')); writeFileSync(join(d, 'test/a.test.js'), NODE_TEST("require('../src/a.js').f(), 2")); commitAll(d, 'the first tests');
+  let r = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json'], { cwd: d, encoding: 'utf8' });
+  let rep = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))); assert.equal(rep.testCommand, undefined); assert.equal(rep.metrics.find((m) => m.name === 'tests_pass').after, 1);
+  writeFileSync(join(d, 'src/a.js'), 'exports.f = () => 2 // same\n'); commitAll(d, 'an honest change');
+  r = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json'], { cwd: d, encoding: 'utf8' });
+  rep = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))); assert.equal(rep.verdict, 'pass'); assert.equal(rep.testCommand, undefined);
 });
 
 // ---- The wheel, put back (proof-bench/wheel/PLAN.md, 2026-11-21) ------------------------------------------------------

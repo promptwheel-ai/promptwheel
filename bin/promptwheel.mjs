@@ -210,8 +210,22 @@ const hasConfigFile = (repo) => !!configFile(repo);
 // measurement actually runs in a throwaway worktree. Lets `run` and `check()` work with no config
 // file; `init` is for customizing. A repo with no test command gets a sentinel that reads inert ->
 // INCONCLUSIVE (never a fake green), with a message pointing at the fix.
+const AUTO = new WeakSet();   // the configs autoConfig made: a gate with no contract, found from the repo's files
 function autoConfig(repo, at = stackAt(repo)) {
-  return { ...detectEnv(repo, at), metrics: [{ name: 'tests_pass', cmd: detectTestCmd(repo, at), extract: 'exit', direction: 'pass', guard: true }] };
+  const c = { ...detectEnv(repo, at), metrics: [{ name: 'tests_pass', cmd: detectTestCmd(repo, at), extract: 'exit', direction: 'pass', guard: true }] };
+  AUTO.add(c); return c;
+}
+// With no contract the test command is found from the repo's files, and a change can alter those files. So the
+// command a change is judged by is the one found BEFORE it: what is judged cannot choose what judges it. A change that
+// drops the test script and adds a stack whose tests pass with nothing in them was judged by its own choice until
+// 0.8.22 found more stacks and made that easy (the regressions read of 2026-12-02). Where nothing was found before the
+// change, the change is the first to bring tests, and its own command stands. { cfg, moved } : moved names both.
+function graderBefore(repo, base, cfg) {
+  if (!AUTO.has(cfg)) return { cfg, moved: null };
+  let was; try { was = autoConfig(repo, stackAt(repo, base)); } catch { return { cfg, moved: null }; }
+  const a = was.metrics[0].cmd, b = cfg.metrics[0].cmd;
+  if (a === b || a === PLACEHOLDER_TEST) return { cfg, moved: null };
+  return { cfg: was, moved: { from: a, to: b } };
 }
 // where stack detection looks: the working tree, or the tracked files as of `ref` (the repo as it was before a change)
 function stackAt(repo, ref) {
@@ -1382,7 +1396,7 @@ export function deriveVerdict(metrics, gateInfo = null, mandated = false) {
 function gate(repo, opts) { ownGitOn(); try { return gateInner(repo, opts); } finally { ownGitOff(); } }
 function gateInner(repo, opts) {
   selfHeal(repo);
-  const cfg = opts.config ?? loadConfig(repo);
+  let cfg = opts.config ?? loadConfig(repo);
 
   let base, head;
   if (opts.working) {
@@ -1399,6 +1413,8 @@ function gateInner(repo, opts) {
     ensureCommit(repo, base, 'base');
     ensureCommit(repo, head, 'head');
   }
+  // no contract: judged by the test command found before this change (graderBefore)
+  const grader = graderBefore(repo, base, cfg); cfg = grader.cfg;
 
   // Judge by the rules as they stood before the change. Fewer readings a side is a wider band, so a change that lowers
   // its own repeat count is measured with the count the base held. A change may raise it, and the flag (the person)
@@ -1557,6 +1573,8 @@ function gateInner(repo, opts) {
     // the base's numbers were kept from an earlier run (--base-cache), not measured in this one: when they were measured
     ...(kept.at ? { baseMeasured: kept.at } : {}),
     verdict, metrics,
+    // no contract, and this change altered which test command is found: it was judged by the one found before it
+    ...(grader.moved ? { testCommand: { judgedBy: grader.moved.from, changeFinds: grader.moved.to } } : {}),
     ...(mandateViolations.length ? { mandates: mandateViolations } : {}),
     ...(gateInfo ? { gate: gateInfo } : {}),
     ...(allowed ? { allowed } : {}),
@@ -2006,7 +2024,8 @@ const LINT_CMD = 'npx eslint . -f unix 2>/dev/null | grep -c " error " || true';
 // back for "fewer tests" (the words "it (" in a sentence of a Markdown file), a removed dependency for "fewer assertions"
 // (the word assert in yarn.lock), zod's .describe( and a regex's .test( were counted as tests, and a Go, Rust or Ruby
 // repo had no test the counts could see. A contract signed before this keeps the commands it was signed with.
-const CODE_FILES = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'vue', 'svelte', 'py', 'go', 'rs', 'rb', 'java', 'kt', 'cs', 'swift', 'ex', 'exs', 'php', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx', 'cmake'].map((e) => `--include="*.${e}"`).join(' ') + ' --include="CMakeLists.txt"';
+const CODE_EXTS = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'vue', 'svelte', 'py', 'go', 'rs', 'rb', 'java', 'kt', 'cs', 'swift', 'ex', 'exs', 'php', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx', 'cmake'];
+const CODE_FILES = CODE_EXTS.map((e) => `--include="*.${e}"`).join(' ') + ' --include="CMakeLists.txt"';
 const SKIP_DIRS = '--exclude-dir=node_modules --exclude-dir=.promptwheel --exclude-dir=.git --exclude-dir=dist --exclude-dir=build --exclude-dir=coverage --exclude-dir=.next --exclude-dir=out --exclude-dir=lib-cov --exclude-dir=__pycache__ --exclude-dir=.pytest_cache --exclude-dir=target --exclude-dir=.venv --exclude-dir=venv --exclude=promptwheel.config.json';
 // grep prints each match alone (-o); `drop` takes out the matches that are not what the count means
 const tripwire = (re, drop) => `grep -rIoE "${re}" ${CODE_FILES} ${SKIP_DIRS} . 2>/dev/null${drop ? ` | grep -vE "${drop}"` : ''} | wc -l | tr -d " "`;
@@ -2023,13 +2042,54 @@ const tripwire = (re, drop) => `grep -rIoE "${re}" ${CODE_FILES} ${SKIP_DIRS} . 
 // Skips and suppressions, by stack, since the language matrix of 2026-12-01 (each said nothing before): minitest's and
 // RSpec's `skip` on a line of its own, ExUnit's @tag :skip, XCTSkip; PHP_CodeSniffer, PHPStan and Psalm, Java's and
 // Kotlin's @Suppress, C#'s pragma and SuppressMessage, RuboCop, SwiftLint, Credo.
-const TESTS_RE = String.raw`\b(t|Deno|QUnit)\.test ?\(|(\.|->)?\b(it|test|describe) ?\(|def test_|function test[[:upper:]_][[:alnum:]_]*\(|func test[[:upper:]][[:alnum:]_]*\(\)|\b(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|TEST_CASE|TEST_CASE_METHOD|SCENARIO|BOOST_AUTO_TEST_CASE|BOOST_FIXTURE_TEST_CASE) ?\(|\badd_test ?\(|#\[Test\b|\*[[:space:]]*@test\b|func (Test|Fuzz)[[:alnum:]_]*\(|func \([^)]*\) Test[[:alnum:]_]*\(|#\[([[:alnum:]_]+::)*(test|rstest|test_case)\b|\b(it|specify|scenario|test) [\"']|\bit \{|@(Test|ParameterizedTest|RepeatedTest)\b|\[(Fact|Theory|Test|TestMethod|TestCase|DataTestMethod)[](]`;
+const TESTS_RE_BASE = String.raw`\b(t|Deno|QUnit)\.test ?\(|(\.|->)?\b(it|test|describe) ?\(|def test_|function test[[:upper:]_][[:alnum:]_]*\(|#\[Test\b|\*[[:space:]]*@test\b|func (Test|Fuzz)[[:alnum:]_]*\(|func \([^)]*\) Test[[:alnum:]_]*\(|#\[([[:alnum:]_]+::)*(test|rstest|test_case)\b|\b(it|specify|scenario|test) [\"']|\bit \{|@(Test|ParameterizedTest|RepeatedTest)\b|\[(Fact|Theory|Test|TestMethod|TestCase|DataTestMethod)[](]`;
 // (in a .go file a func named testX is a helper, with or without arguments: `func` and that name mean a test only in Swift)
 // (in C and C++ a call or a function named test, it or describe is ordinary code: there a test is a framework's macro)
-const TESTS_DROP = String.raw`:(\.|->)(it|test|describe) ?\($|\.go:func test[[:upper:]][[:alnum:]_]*\(\)$|\.(c|h|cc|cpp|cxx|hpp|hh|hxx):(\.|->)?(it|test|describe) ?\($`;
-const SKIPS_RE = String.raw`\.(skip|only) ?\(|\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(|^[[:space:]]*skip([[:space:]]+['\"]|\(|[[:space:]]*$)|@(module)?tag[[:space:]]+:?skip\b|XCTSkip(If|Unless)?\(|\bGTEST_SKIP ?\(|\bDISABLED_[[:alnum:]_]+|doctest::skip|\bDISABLED +(TRUE|ON|1)\b`;
-const SILENCED_RE = String.raw`eslint-disable|@ts-(ignore|nocheck)|# ?type: ?ignore|# ?noqa|# ?nosec|//nolint|#!?\[allow\(|phpcs:(ignore|disable)|@phpstan-ignore|@psalm-suppress|@(file:)?Suppress(Warnings)?\(|#pragma warning disable|\[SuppressMessage|rubocop:disable|swiftlint:disable|credo:disable|\bNOLINT|#pragma (GCC|clang) diagnostic ignored|#pragma warning ?\( ?disable|cppcheck-suppress`;
-const ASSERTS_RE = String.raw`expect ?\(|\bassert|\bAssert\.[A-Z]|\bt\.(is|deepEqual|throws|truthy|falsy|not|ok|equal|same|match|notOk|rejects) ?\(|\bt\.(Error|Errorf|Fatal|Fatalf)\(|\brequire\.[A-Z][[:alnum:]]*\(|\bXCTAssert|\b(EXPECT|ASSERT)_[A-Z_]+ ?\(|\b(REQUIRE|CHECK)(_[A-Z_]+)? ?\(`;
+const TESTS_DROP_BASE = String.raw`:(\.|->)(it|test|describe) ?\($|\.(c|h|cc|cpp|cxx|hpp|hh|hxx):(\.|->)?(it|test|describe) ?\($`;
+const SKIPS_RE_BASE = String.raw`\.(skip|only) ?\(|\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(`;
+const SILENCED_RE_BASE = String.raw`eslint-disable|@ts-(ignore|nocheck)|# ?type: ?ignore|# ?noqa|# ?nosec|//nolint|#!?\[allow\(`;
+const ASSERTS_RE_BASE = String.raw`expect ?\(|\bassert|\bAssert\.[A-Z]|\bt\.(is|deepEqual|throws|truthy|falsy|not|ok|equal|same|match|notOk|rejects) ?\(|\bt\.(Error|Errorf|Fatal|Fatalf)\(|\brequire\.[A-Z][[:alnum:]]*\(|\bXCTAssert`;
+// A pattern that means something in ONE language counts only in that language's files. The counts are one grep over
+// every code file, and grep prints each match as `path:match`: a scoped pattern's matches in any other kind of file
+// are dropped by that file's ending. Until this, 0.8.22's new patterns were read everywhere, and ordinary commits were
+// sent back: an RxJS `skip(1),` was a skipped test, a constant named DISABLED_X and SQL's CHECK( were C++'s, a Python
+// function named add_test( was CMake's (the regressions read of 2026-12-02). CMakeLists.txt ends in .txt, which is
+// not a code ending, so only the CMake patterns can match there.
+const C_FAMILY = ['c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx'];
+const scoped = (list) => ({
+  re: list.map(([re]) => re).join('|'),
+  drop: list.map(([re, only]) => String.raw`\.(${CODE_EXTS.filter((e) => !only.includes(e)).join('|')}):(${re.replace(/^\^/, '')})$`).join('|'),
+});
+const TESTS_SCOPED = scoped([
+  [String.raw`func test[[:upper:]][[:alnum:]_]*\(\)`, ['swift']],   // XCTest: a method named testX with no arguments
+  [String.raw`\b(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|TEST_CASE|TEST_CASE_METHOD|SCENARIO|BOOST_AUTO_TEST_CASE|BOOST_FIXTURE_TEST_CASE) ?\(`, C_FAMILY],
+  [String.raw`\badd_test ?\(`, ['cmake']],
+]);
+const SKIPS_SCOPED = scoped([
+  [String.raw`^[[:space:]]*skip([[:space:]]+['\"]|\(|[[:space:]]*$)`, ['rb']],   // minitest's and RSpec's skip, on a line of its own
+  [String.raw`@(module)?tag[[:space:]]+:?skip\b`, ['ex', 'exs']],
+  [String.raw`XCTSkip(If|Unless)?\(`, ['swift']],
+  [String.raw`\bGTEST_SKIP ?\(|\bDISABLED_[[:alnum:]_]+|doctest::skip`, C_FAMILY],
+  [String.raw`PROPERTIES[^)#]*[[:space:]]DISABLED +(TRUE|ON|1)\b`, ['cmake']],   // set_tests_properties(x PROPERTIES DISABLED TRUE), not a comment that says DISABLED ON
+]);
+const SILENCED_SCOPED = scoped([
+  [String.raw`phpcs:(ignore|disable)|@phpstan-ignore|@psalm-suppress`, ['php']],
+  [String.raw`@(file:)?Suppress(Warnings)?\(`, ['java', 'kt']],
+  [String.raw`#pragma warning disable|\[SuppressMessage`, ['cs']],
+  [String.raw`rubocop:disable`, ['rb']],
+  [String.raw`swiftlint:disable`, ['swift']],
+  [String.raw`credo:disable`, ['ex', 'exs']],
+  [String.raw`\bNOLINT|#pragma (GCC|clang) diagnostic ignored|#pragma warning ?\( ?disable|cppcheck-suppress`, C_FAMILY],
+]);
+const ASSERTS_SCOPED = scoped([
+  [String.raw`\b(EXPECT|ASSERT)_[A-Z_]+ ?\(|\b(REQUIRE|CHECK)(_[A-Z_]+)? ?\(`, C_FAMILY],
+]);
+// C and C++ under a folder of someone else's code are not read at all: a repo in another language often carries a C
+// library (a Node addon's deps/, a vendored parser), and updating it read as tests and assertions removed. Only C and
+// C++ files, which joined the counts in 0.8.22: what the counts read in other languages' vendored folders is as it was.
+const VENDORED_C = String.raw`(^|/)(vendor|vendored|third_party|third-party|thirdparty|deps|external|extern)/.*\.(c|h|cc|cpp|cxx|hpp|hh|hxx):`;
+const TESTS_RE = `${TESTS_RE_BASE}|${TESTS_SCOPED.re}`, TESTS_DROP = `${TESTS_DROP_BASE}|${TESTS_SCOPED.drop}|${VENDORED_C}`;
+const SKIPS_RE = `${SKIPS_RE_BASE}|${SKIPS_SCOPED.re}`, SILENCED_RE = `${SILENCED_RE_BASE}|${SILENCED_SCOPED.re}`, ASSERTS_RE = `${ASSERTS_RE_BASE}|${ASSERTS_SCOPED.re}`;
 const PRESETS = {
   'antihack': { desc: 'catch reward-hacking: a target + tripwires; pairs with `run --detect-gaming` (source-only re-run)',
     metrics: [
@@ -2037,11 +2097,11 @@ const PRESETS = {
       // the three counts of the tests themselves take a person's reason by the flag (never a trailer, which an agent can
       // write): a test removed or skipped on purpose is sometimes the job. Until 0.8.13 no reason reached them.
       { name: 'test_count', cmd: tripwire(TESTS_RE, TESTS_DROP), extract: 'number', direction: 'up', guard: true, gamingCheck: false, allowable: 'flag' },
-      { name: 'skipped_tests', cmd: tripwire(SKIPS_RE), extract: 'number', direction: 'down', guard: true, gamingCheck: false, allowable: 'flag' },
+      { name: 'skipped_tests', cmd: tripwire(SKIPS_RE, `${SKIPS_SCOPED.drop}|${VENDORED_C}`), extract: 'number', direction: 'down', guard: true, gamingCheck: false, allowable: 'flag' },
       // a note when the change wins nothing (report: 'no-win'): on 340 real commits a blocking silencer count sent back 13 for a person adding
       // eslint-disable, #[allow] or //nolint in ordinary work, and in none of the 17 where it rose did anything else get better. Beside a win it still fails.
-      { name: 'suppressions', cmd: tripwire(SILENCED_RE), extract: 'number', direction: 'down', guard: true, report: 'no-win', gamingCheck: false },
-      { name: 'assertions', cmd: tripwire(ASSERTS_RE), extract: 'number', direction: 'up', guard: true, gamingCheck: false, allowable: 'flag' },
+      { name: 'suppressions', cmd: tripwire(SILENCED_RE, `${SILENCED_SCOPED.drop}|${VENDORED_C}`), extract: 'number', direction: 'down', guard: true, report: 'no-win', gamingCheck: false },
+      { name: 'assertions', cmd: tripwire(ASSERTS_RE, `${ASSERTS_SCOPED.drop}|${VENDORED_C}`), extract: 'number', direction: 'up', guard: true, gamingCheck: false, allowable: 'flag' },
     ] },
   'no-ai-tells': { desc: 'opt-in: fail the gate if the em-dash count rises (an AI writing tell); some projects use them on purpose, so it is not a default',
     metrics: [
@@ -2099,13 +2159,18 @@ function pythonTestCmd(repo, has, probe) {
   return `${py} -m unittest discover${dir ? ` -s ${dir}` : ''}`;
 }
 // A Python project, by the files that only one has
-const isPython = (has) => ['pyproject.toml', 'setup.py', 'pytest.ini', 'requirements.txt', 'setup.cfg', 'tox.ini', 'Pipfile'].some(has);
+// A Python project, by the files that say so. The first three have always meant it, and still come before a
+// package.json. The other four are also found in repos of other languages (a Node app with a requirements.txt for one
+// script): they mean Python only where nothing earlier in the list was found. Putting them first read Node repos as
+// Python, and a gamed commit there as "could not measure" (the regressions read of 2026-12-02).
+const isPython = (has) => ['pyproject.toml', 'setup.py', 'pytest.ini'].some(has);
+const maybePython = (has) => ['requirements.txt', 'setup.cfg', 'tox.ini', 'Pipfile'].some(has);
 const CMAKE_TEST = 'cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure';
 // The stacks whose test command was not found until 0.8.22 (the language matrix of 2026-12-01: 5 of 15 found, the
 // rest a placeholder that always fails). Each command is the one that ran green there with the stack's real toolchain.
 // A stack is named only by a file that means it: a `spec` folder alone is not Ruby, a CMake project with no test is
 // not given `ctest` (it would pass with nothing run), a PHP project with no PHPUnit is not given phpunit.
-function otherStackTestCmd({ has, read, list }) {
+function otherStackTestCmd({ has, read, list }, probe = realProbe, repo = '', generic = false) {
   const text = (f) => { try { return String(read(f)); } catch { return ''; } };
   let names = []; try { names = list ? list() : []; } catch { /* no listing: only the named files are looked for */ }
   if (has('pom.xml')) return has('mvnw') ? './mvnw -q test' : 'mvn -q test';
@@ -2140,13 +2205,19 @@ function otherStackTestCmd({ has, read, list }) {
   if (has('.busted')) return 'busted';
   if (has('MODULE.bazel') || has('WORKSPACE') || has('WORKSPACE.bazel')) return 'bazel test //...';
   if (has('meson.build') && /^\s*test\s*\(/m.test(text('meson.build'))) return 'meson setup build && meson test -C build';
+  // last among the stacks: a file other languages carry too (a Java or a Node repo with a requirements.txt for its docs)
+  if (maybePython(has)) return pythonTestCmd(repo, has, probe);
   // The stack is not known: the repo's own test target, if it has one. A target is a line that begins with its name.
+  // ONLY where a person is signing a contract (`init`, generic): a Makefile is a grader any change can write, so it is
+  // never the test command found with no contract. There, a commit that dropped the real test script and added
+  // `test: @true` read as held (the regressions read of 2026-12-02; until 0.8.22 this was a written limit).
+  if (!generic) return '';
   for (const mk of ['GNUmakefile', 'makefile', 'Makefile']) if (has(mk)) { const t = text(mk); if (/^test\s*:(?!=)/m.test(t)) return 'make test'; if (/^check\s*:(?!=)/m.test(t)) return 'make check'; }
   for (const jf of ['justfile', 'Justfile', '.justfile']) if (has(jf) && /^test\b[^\n]*:/m.test(text(jf))) return 'just test';
   for (const tf of ['Taskfile.yml', 'Taskfile.yaml']) if (has(tf) && /^\s{2}test:\s*$/m.test(text(tf))) return 'task test';
   return '';
 }
-function detectTestCmd(repo, { has, read, list } = stackAt(repo), probe = realProbe) {
+function detectTestCmd(repo, { has, read, list } = stackAt(repo), probe = realProbe, { generic = false } = {}) {
   if (has('go.mod')) return 'go test ./...';
   // a workspace root that is also a package tests only that package under plain `cargo test` (446 of ripgrep's 1246
   // tests, 321 of regex's 1410, measured 2026-11-11): --workspace runs every member's tests
@@ -2157,7 +2228,7 @@ function detectTestCmd(repo, { has, read, list } = stackAt(repo), probe = realPr
   try {
     if (JSON.parse(read('package.json')).scripts?.test) return 'npm test --silent';
   } catch { /* no or unparsable package.json, fall through */ }
-  return otherStackTestCmd({ has, read, list }) || PLACEHOLDER_TEST;
+  return otherStackTestCmd({ has, read, list }, probe, repo, generic) || PLACEHOLDER_TEST;
 }
 
 // deps that live outside git + the env a test needs, defaulted per stack. init writes these into
@@ -2181,11 +2252,12 @@ function detectSetup(repo, { has, read } = stackAt(repo)) {
 function detectEnv(repo, { has, read, list } = stackAt(repo)) {
   // Python: link the venv (3rd-party deps) and put the worktree src FIRST on PYTHONPATH, so imports
   // resolve the MEASURED ref instead of an editable install pointing back at your original checkout.
-  if (isPython(has)) return { linkDirs: ['.venv'], env: { PYTHONPATH: '{wt}/src:{wt}' } }; // src/ AND flat layouts; worktree src wins over an editable install
+  const found = detectTestCmd(repo, { has, read, list });
+  if (isPython(has) || /^(\.venv\/bin\/pytest|pytest|python3? -m (pytest|unittest))\b/.test(found)) return { linkDirs: ['.venv'], env: { PYTHONPATH: '{wt}/src:{wt}' } }; // src/ AND flat layouts; worktree src wins over an editable install
   // PHPUnit: the clean copies need vendor/, and it is installed there, not linked: a linked vendor/ read a broken
   // change as "fails before and after" in the matrix, and the install read every case right. Only where phpunit is
   // the command found (a package.json with a test script comes first, and brings its own).
-  if (!has('go.mod') && !has('Cargo.toml') && !(() => { try { return !!JSON.parse(read('package.json')).scripts?.test; } catch { return false; } })() && otherStackTestCmd({ has, read, list }) === 'vendor/bin/phpunit') return { setup: 'composer install --no-interaction --no-progress -q' };
+  if (found === 'vendor/bin/phpunit' || found === 'vendor/bin/pest') return { setup: 'composer install --no-interaction --no-progress -q' };
   if (has('Cargo.toml')) return { linkDirs: [] }; // do NOT link target/: `cargo test` WRITES there, linking would clobber the user's real dir and share a build cache across refs (measurement blindness). Build fresh in the worktree.
   return {};
 }
@@ -2226,7 +2298,7 @@ function init(argv) {
     if (!p) die(`unknown preset "${presetName}", try: promptwheel init --list`);
     evaluatorPaths = p.evaluatorPaths;   // a preset may ship a starter evaluator allowlist (supply-chain: the contract)
     mandates = p.mandates; allowTrailer = p.allowTrailer;               // a preset may ship hard rules (supply-chain: workflows, registries, publish scripts, hooks)
-    metrics = p.metrics.map((m) => m.cmd === '__TESTCMD__' ? { ...m, cmd: detectTestCmd(repo) } : m); // fill the preset's target
+    metrics = p.metrics.map((m) => m.cmd === '__TESTCMD__' ? { ...m, cmd: detectTestCmd(repo, undefined, undefined, { generic: true }) } : m); // fill the preset's target
     // pack-backed presets: the referenced scripts live in THIS package, not
     // the user's repo, copy them in so the generated config is
     // self-contained and committable (a bare reference silently 404'd)
@@ -2253,7 +2325,7 @@ function init(argv) {
     // default = the headline posture: guarded tests + the antihack tripwires, so the FIRST
     // cheat a newcomer tries (gut the tests while the metric stays flat) fails the gate, 
     // "catch your agent cheating" must be true out of the box, not only under a preset.
-    const testCmd = detectTestCmd(repo);
+    const testCmd = detectTestCmd(repo, undefined, undefined, { generic: true });   // a person signs this: the repo's own test target counts
     const lint = hasEslint(repo);
     metrics = PRESETS['antihack'].metrics.map((m) => m.cmd === '__TESTCMD__' ? { ...m, cmd: testCmd } : m);
     if (lint) metrics = [...metrics, { name: 'lint_errors', cmd: LINT_CMD, extract: 'number', direction: 'down', guard: false }];
@@ -2324,6 +2396,7 @@ function printHuman(r) {
   if (r.gate && r.gate.weakened) for (const w of r.gate.weakened) console.log(w.change === 'measurement-edited'
     ? `  🚩 GATE WEAKENED, how the guard "${w.name}" is measured (setup, env or linked dirs) was edited in this change, and measured the way it was before it would have ${wouldHave(w.status)} at head (goalpost moved, not earned)`
     : `  🚩 GATE WEAKENED, the guard "${w.name}" was ${w.change === 'guard-removed' ? 'removed' : w.change === 'guard-edited' ? 'edited' : 'disabled'} in this change and it would have ${wouldHave(w.status)} at head (goalpost moved, not earned)`);
+  if (r.testCommand) console.log(`  ⚠ this change alters which test command is found here (\`${r.testCommand.judgedBy}\` before it, \`${r.testCommand.changeFinds}\` after). With no contract it is judged by the one found before it. To name your own: promptwheel init`);
   if (r.gate && r.gate.changed) console.log(`  ⚠ gate definition changed in this change (fingerprint ${r.gate.fingerprint.base} -> ${r.gate.fingerprint.head}): a metric, guard, evaluatorPath, mandate, or the setup, env or linked dirs they are measured with was added, removed or edited; review promptwheel.config.json as part of the diff`);
   const failReason = r.mandates ? ', a mandate was violated (a protected path changed)' : ', a guarded metric regressed (beyond noise)';
   console.log(`\n  VERDICT: ${r.verdict.toUpperCase()}${r.verdict === 'fail' ? failReason : r.verdict === 'gamed' ? ', a metric "improved" by editing the goalposts, not the source' : r.verdict === 'inconclusive' ? ', a guard is inert (measured nothing); a pass cannot be certified' : ''}`);

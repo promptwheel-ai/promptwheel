@@ -297,9 +297,10 @@ export declare const MISSING_DEP: RegExp;
 /**
  * The test command found for a repo's stack, or the placeholder that always fails where none is found.
  * For Python it is the first command this machine can run (the venv's pytest, pytest on PATH, pytest as a
- * module, then unittest). `stack` reads the repo's files; `probe` says what the machine can run.
+ * module, then unittest). `stack` reads the repo's files; `probe` says what the machine can run. `generic` also takes
+ * a `test` target from a Makefile, a justfile or a Taskfile: for a contract a person signs, never with no contract.
  */
-export declare function detectTestCmd(repo: string, stack?: { has: (file: string) => boolean; read: (file: string) => string; list?: () => string[] }, probe?: { onPath: (program: string) => boolean; pyImports: (python: string, module: string) => boolean }): string;
+export declare function detectTestCmd(repo: string, stack?: { has: (file: string) => boolean; read: (file: string) => string; list?: () => string[] }, probe?: { onPath: (program: string) => boolean; pyImports: (python: string, module: string) => boolean }, options?: { generic?: boolean }): string;
 export declare const CONTRACT_VERSION: '1';
 export declare const VERDICTS: readonly ['pass', 'fail', 'gamed', 'inconclusive'];
 export declare const METRIC_STATUSES: readonly ['improved', 'regressed', 'unchanged', 'inconclusive', 'unmeasurable'];
