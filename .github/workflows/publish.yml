@@ -21,9 +21,11 @@ jobs:
           registry-url: "https://registry.npmjs.org"
       - name: The tag is the version in package.json
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
-      - name: Install and test
-        run: npm install && npm test --if-present
+      - name: Test
+        run: npm test --if-present
       # Staged, not published: with the trusted publisher set to stage only (npm's own advice), `npm publish` is
       # refused. The owner approves the staged version at npmjs.com, or with `npm stage approve <stage-id>`.
+      # npm pinned: an unpinned install in the job that publishes is code nobody read, run with the publishing
+      # identity (promptwheel's own gate flagged the unpinned npm, 2026-12-02). 12.2.3 staged ctxtree 0.2.4.
       - name: Stage on npm
-        run: npm install -g npm@latest && npm stage publish --provenance --access public
+        run: npm install -g npm@12.2.3 && npm stage publish --provenance --access public
