@@ -789,6 +789,37 @@ test('lock: versions, script bodies, capabilities, binaries and IP hosts drift; 
   put('src/a.js', 'export const a = 1;\n'); put('src/x.node', 'ELF'); assert.equal(drift(), '1', 'a native addon');
 });
 
+// 0.8.23 (the framework session's note, 2026-12-02): a lock that links a folder of the repository (logbook's MCP server
+// locks its own core from the folder above: key "..", a version, no resolved) moved its pin fingerprint at every release.
+// Only a key with a node_modules segment is an installed package; the root, a workspace folder and a link's target are
+// folders whose code the tests already run.
+test('lock: a linked folder or a workspace moving its version is not a pin change; a resolved package moving still is, at any depth', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-lock-link-'));
+  execFileSync('git', ['init', '-q'], { cwd: d }); mkdirSync(join(d, 'src'));
+  const reg = (n, v) => ({ version: v, resolved: `https://registry.npmjs.org/${n}/-/${n}-${v}.tgz`, integrity: `sha512-${n}${v}` });
+  const lock = ({ core = '0.11.1', ws = '1.0.0', left = '1.3.0', nested = '2.0.0' } = {}) => ({ name: 'mcp', version: '1.0.0', lockfileVersion: 3, packages: {
+    '': { name: 'mcp', version: '1.0.0', dependencies: { '@promptwheel/logbook': 'file:..' } },
+    '..': { name: '@promptwheel/logbook', version: core, license: 'MIT' },
+    'node_modules/@promptwheel/logbook': { resolved: '..', link: true },
+    'packages/x': { name: 'x', version: ws },
+    'node_modules/left': reg('left', left),
+    'packages/x/node_modules/deep': reg('deep', nested) } });
+  const put = (f, c) => writeFileSync(join(d, f), typeof c === 'string' ? c : JSON.stringify(c));
+  put('package.json', { name: 'mcp', version: '1.0.0' }); put('package-lock.json', lock()); put('src/a.js', 'export const a = 1;\n');
+  const tool = join(dirname(ENGINE), '..', 'packs', 'supply-chain', 'lock.mjs');
+  const pins = () => execFileSync('node', [tool, 'pins', d], { encoding: 'utf8' }).trim();
+  execFileSync('git', ['add', '-A'], { cwd: d });
+  const p0 = pins();
+  put('package-lock.json', lock({ core: '0.11.2' })); assert.equal(pins(), p0, 'the linked core\'s release (logbook\'s case)');
+  put('package-lock.json', lock({ ws: '1.0.1' })); assert.equal(pins(), p0, 'a workspace folder\'s version');
+  put('package-lock.json', lock({ left: '1.3.1' })); assert.notEqual(pins(), p0, 'a resolved package moving is still a pin change');
+  put('package-lock.json', lock({ nested: '2.0.1' })); assert.notEqual(pins(), p0, 'and at any depth');
+  // a v1 lock (dependencies, no packages) reads as before
+  const v1 = (v) => ({ name: 'mcp', version: '1.0.0', lockfileVersion: 1, dependencies: { left: reg('left', v) } });
+  put('package-lock.json', v1('1.3.0')); const q0 = pins();
+  put('package-lock.json', v1('1.3.1')); assert.notEqual(pins(), q0, 'a v1 lock still reads its packages');
+});
+
 test('adopting a contract passes its own commit; deleting a rule later does not', () => {
   const d = mkdtempSync(join(tmpdir(), 'pw-adopt-'));
   const g = (a) => execFileSync('git', a, { cwd: d, stdio: 'ignore' });

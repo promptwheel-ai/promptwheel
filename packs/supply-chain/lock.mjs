@@ -35,7 +35,9 @@ function resolvedTree(path, text) {
   if (!/(package-lock|npm-shrinkwrap)\.json$/.test(path)) return text;
   let j; try { j = JSON.parse(text); } catch { return text; }
   const rows = [];
-  for (const [k, v] of Object.entries(j.packages || {})) if (k && v && !v.link) rows.push([k, v.version, v.resolved, v.integrity].join(' '));
+  // only an installed package: its key has a node_modules segment at some depth (npm's lock v2/v3). The root (""), a
+  // workspace folder and a link's target ("..", logbook's MCP lock) are folders whose code the tests run, not pins (0.8.23)
+  for (const [k, v] of Object.entries(j.packages || {})) if (k && v && !v.link && k.split('/').includes('node_modules')) rows.push([k, v.version, v.resolved, v.integrity].join(' '));
   const walk = (deps, pre) => { for (const [k, v] of Object.entries(deps || {})) { rows.push([pre + k, v.version, v.resolved, v.integrity].join(' ')); walk(v.dependencies, pre + k + '/'); } };
   if (!j.packages) walk(j.dependencies, '');
   return rows.sort().join('\n');
