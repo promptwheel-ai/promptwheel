@@ -1,0 +1,46 @@
+{
+  "name": "promptwheel",
+  "session": "promptwheel",
+  "remote": "origin",
+  "branch": "main",
+  "version": "node -p \"require('./package.json').version\"",
+  "tag": "v{version}",
+  "ships": "npm pack --dry-run 2>&1 | tail -40",
+  "way_back": [
+    "npm deprecate promptwheel@{version} \"released by mistake\" (a version on npm stays; this only warns)"
+  ],
+  "moving_tag": "v0",
+  "notes": "CHANGELOG.md",
+  "again": "gh run rerun \"$(gh run list -R promptwheel-ai/promptwheel --workflow publish.yml --branch v{version} --limit 1 --json databaseId -q '.[0].databaseId')\" --failed -R promptwheel-ai/promptwheel",
+  "owner_after_tag": [
+    "approve the staged {version} on npm (the workflow only stages): https://www.npmjs.com/package/promptwheel"
+  ],
+  "preflight": [
+    {
+      "what": "the tests",
+      "run": "npm test"
+    },
+    {
+      "what": "CI passed for this commit on every system (ci.yml)",
+      "run": "test \"$(gh run list -R promptwheel-ai/promptwheel --workflow ci.yml --commit \"$(git rev-parse HEAD)\" --json conclusion -q 'map(.conclusion) | (length > 0 and all(. == \"success\"))')\" = true",
+      "real_only": true
+    }
+  ],
+  "after": [
+    {
+      "what": "the publish workflow for v{version} ended in success",
+      "stops": true,
+      "run": "c=$(gh run list -R promptwheel-ai/promptwheel --workflow publish.yml --branch v{version} --limit 1 --json conclusion -q '.[0].conclusion // \"\"'); [ \"$c\" = success ] && exit 0; [ -z \"$c\" ] && exit 75; echo \"the publish run ended: $c\"; exit 1"
+    },
+    {
+      "what": "npm serves {version}",
+      "run": "test \"$(npm view promptwheel@{version} version)\" = {version}"
+    }
+  ],
+  "after_minutes": 30,
+  "sawbuck": "0.2.13",
+  "_notes": [
+    "This path releases the npm package promptwheel (package.json's version, tag v{version}) and the GitHub Action (action.yml): once the after-checks pass, the lane moves the moving tag v0 to the release.",
+    "The Claude Code plugin marketplace (.claude-plugin/marketplace.json, plugins/) keeps a version of its own and is not released by it."
+  ]
+}

@@ -1,0 +1,29 @@
+name: publish
+# A version tag (v1.2.3) publishes that version to npm. No token is stored anywhere: npm trusts this workflow (trusted
+# publishing), set up once at npmjs.com for this repository and this file's name. Made by `release-lane init`; the tag
+# is pushed by the release lane, after the owner's yes. A draft: no workflow of this shape had run when it was written
+# (the ctxtree session found two faults in its own before any tag, 2026-12-02, and this holds its corrections).
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]   # a version tag only: a moving tag (v0, v1) must never start a publish
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write  # what npm checks instead of a token
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"   # npm 12 wants Node 22.22.2 or later, or 24.15 or later
+          registry-url: "https://registry.npmjs.org"
+      - name: The tag is the version in package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - name: Install and test
+        run: npm install && npm test --if-present
+      # Staged, not published: with the trusted publisher set to stage only (npm's own advice), `npm publish` is
+      # refused. The owner approves the staged version at npmjs.com, or with `npm stage approve <stage-id>`.
+      - name: Stage on npm
+        run: npm install -g npm@latest && npm stage publish --provenance --access public
