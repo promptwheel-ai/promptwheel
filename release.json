@@ -18,7 +18,8 @@
   "preflight": [
     {
       "what": "the tests",
-      "run": "npm test"
+      "run": "npm test",
+      "heavy": true
     },
     {
       "what": "CI passed for this commit on every system (ci.yml)",
@@ -43,5 +44,6 @@
     "This path releases the npm package promptwheel (package.json's version, tag v{version}) and the GitHub Action (action.yml): once the after-checks pass, the lane moves the moving tag v0 to the release.",
     "The Claude Code plugin marketplace (.claude-plugin/marketplace.json, plugins/) keeps a version of its own and is not released by it.",
     "The publish workflow (.github/workflows/publish.yml) comes in a change of its own, reviewed by the owner: the workflows-frozen mandate. Until it is in, a tag publishes nothing."
-  ]
+  ],
+  "sawbuck_heavy": true
 }
