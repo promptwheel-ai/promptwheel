@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.23 (2026-12-05): a linked folder is not a pin
+
+- **A linked folder or a workspace moving its version is not a pin change.** A lock entry for the repository's own
+  folder or a workspace member has no resolved address, so moving its version no longer reads as a changed dependency
+  pin. Every logbook release was sent back for it, because logbook's MCP server links the core by folder.
+
 ## 0.8.22 (2026-12-02): the test command found for your stack, counts read in it, a worktree reads its contract
 
 - **The test command is found for many more stacks.** Besides Node, Python, Go and Rust: Java and Kotlin (Maven or
