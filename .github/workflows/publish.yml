@@ -23,9 +23,11 @@ jobs:
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - name: Test
         run: npm test --if-present
-      # Staged, not published: with the trusted publisher set to stage only (npm's own advice), `npm publish` is
-      # refused. The owner approves the staged version at npmjs.com, or with `npm stage approve <stage-id>`.
+      # Published directly: the owner chose (2026-12-07) to release lane tools without a second approval at npmjs.com.
+      # The release lane's automatic checks gate the tag (the preflight with CI and Sawbuck, a rehearsal, no new install
+      # scripts or dependencies, no secrets, a settle window, the owner's hold), and npm still takes only this workflow's
+      # identity (trusted publishing, which must allow publishing, not only staging; no token stored anywhere).
       # npm pinned: an unpinned install in the job that publishes is code nobody read, run with the publishing
-      # identity (promptwheel's own gate flagged the unpinned npm, 2026-12-02). 12.2.3 staged ctxtree 0.2.4.
-      - name: Stage on npm
-        run: npm install -g npm@12.2.3 && npm stage publish --provenance --access public
+      # identity (promptwheel's own gate flagged the unpinned npm, 2026-12-02).
+      - name: Publish on npm
+        run: npm install -g npm@12.2.3 && npm publish --provenance --access public
