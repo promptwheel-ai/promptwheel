@@ -3131,7 +3131,11 @@ function monoRepo({ pnpm = false } = {}) {
   commitAll(d, 'base: add subtracts');
   return { d, put };
 }
-const runJson = (d, ...extra) => { const r = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--json', '--no-record', ...extra], { cwd: d, encoding: 'utf8' }); return { code: r.status, rep: JSON.parse(r.stdout) }; };
+// a bare environment for a throwaway project: run under `npm test`, npm exports this repo's own settings to every child
+// (.npmrc's ignore-scripts=true as npm_config_ignore_scripts), and the project's own `npm test` then skipped its posttest
+// (the 0.8.23 lane preflight, 2026-12-06). A test makes its own environment and never inherits it.
+const BARE_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^npm_/i.test(k) && k.toUpperCase() !== 'INIT_CWD'));
+const runJson = (d, ...extra) => { const r = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--json', '--no-record', ...extra], { cwd: d, encoding: 'utf8', env: BARE_ENV }); return { code: r.status, rep: JSON.parse(r.stdout) }; };
 for (const pnpm of [false, true]) {
   test(`measure env: with no config, a workspaces repo is measured (${pnpm ? 'pnpm' : 'npm and yarn'} layout): the workspace's own dependencies resolve, and a sibling package is read at the ref being measured`, () => {
     const { d, put } = monoRepo({ pnpm });
