@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.24 (2026-12-08): commands run in a POSIX shell on Windows
+
+- **On Windows, a contract's commands run in Git for Windows' bash.** The test command, the setup and the counts the
+  engine writes are POSIX shell. They ran in cmd.exe, which reads single quotes as text and whose `sort` is another
+  program, so on Windows the counts read "unmeasurable" or wrong. The engine now finds the bash Git for Windows installs
+  beside git (never System32's, which starts WSL). Off Windows, and on a Windows machine with no Git bash, nothing
+  changes.
+
 ## 0.8.23 (2026-12-05): a linked folder is not a pin
 
 - **A linked folder or a workspace moving its version is not a pin change.** A lock entry for the repository's own
