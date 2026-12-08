@@ -4848,6 +4848,26 @@ test('no contract: a change that brings a repo its first tests is judged by its 
   rep = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))); assert.equal(rep.verdict, 'pass'); assert.equal(rep.testCommand, undefined);
 });
 
+// ---- Windows: a contract's commands run in Git for Windows' bash, not cmd.exe (sawbuck's Windows run, 2026-12-08) ----
+test('windows: off Windows the commands run in the default shell, as before', async () => {
+  const { contractShell } = await import(ENGINE);
+  assert.equal(contractShell('linux'), undefined); assert.equal(contractShell('darwin'), undefined);
+});
+test('windows: the bash it finds is the one beside git (from git --exec-path), and none when git has none', () => {
+  const t = mkdtempSync(join(tmpdir(), 'pw-winsh-'));
+  // a Git for Windows layout: <git>/mingw64/libexec/git-core is git's exec path, <git>/bin/bash.exe its bash
+  const gitRoot = join(t, 'Git'), execPath = join(gitRoot, 'mingw64', 'libexec', 'git-core');
+  mkdirSync(execPath, { recursive: true }); mkdirSync(join(gitRoot, 'bin')); writeFileSync(join(gitRoot, 'bin', 'bash.exe'), '');
+  const bin = join(t, 'bin'); mkdirSync(bin);
+  const fakeGit = (out) => { writeFileSync(join(bin, 'git'), `#!/bin/sh\n[ "$1" = --exec-path ] && echo '${out}'\nexit 0\n`); chmodSync(join(bin, 'git'), 0o755); };
+  const ask = () => spawnSync(process.execPath, ['--input-type=module', '-e', `import { contractShell } from ${JSON.stringify(ENGINE)}; console.log(String(contractShell('win32')))`], { env: { ...BARE_ENV, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }).stdout.trim();
+  fakeGit(execPath); const found = ask();
+  mkdirSync(join(t, 'NoBash', 'mingw64', 'libexec', 'git-core'), { recursive: true }); fakeGit(join(t, 'NoBash', 'mingw64', 'libexec', 'git-core')); const none = ask();
+  rmSync(t, { recursive: true, force: true });
+  assert.equal(found, join(gitRoot, 'bin', 'bash.exe'), 'the bash beside git');
+  assert.equal(none, 'undefined', 'no Git bash: the default shell, as before');
+});
+
 // ---- The wheel, put back (proof-bench/wheel/PLAN.md, 2026-11-21) ------------------------------------------------------
 // `improve` (run any agent, check what it changed, keep it only if a measure improved), the record of every checked run
 // and the views over it were built in June and July 2026 and removed in November (0.7.5 and 0.8.0) for a smaller
