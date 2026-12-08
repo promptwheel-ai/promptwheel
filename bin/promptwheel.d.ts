@@ -561,4 +561,4 @@ export declare function betaMean(improved: number, regressed: number): number;
 /** A key's lever (how often it helped, times how often it moved) and its UCB score, which adds a bonus that shrinks as the key is tried more. */
 export declare function scoreKey(key: Pick<RecordKey, 'imp' | 'reg' | 'moved' | 'w' | 'effects'>, totalWeight: number): { p: number; move: number; lever: number; ucb: number; effect: number };
 /** The shell a contract's commands run in: Git for Windows' bash on Windows (found from `git --exec-path`), else undefined (the default shell). */
-export function contractShell(platform?: string): string | undefined;
+export declare function contractShell(platform?: string): string | undefined;
