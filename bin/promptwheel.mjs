@@ -285,7 +285,7 @@ function runMetric(cwd, m, env, codes, notes) {
     // maxBuffer: the default is 1 MB, and a suite that prints more than that was killed and read as failing. A real
     // repo found it (tap prints every assertion when its output is a pipe): the check said "your tests fail" about
     // a suite that passes.
-    stdout = execSync(m.cmd, { cwd, env: childEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: (m.timeoutSec ?? 300) * 1000, maxBuffer: 1024 * 1024 * 1024 });
+    stdout = execSync(m.cmd, { cwd, env: childEnv, shell: contractShell(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: (m.timeoutSec ?? 300) * 1000, maxBuffer: 1024 * 1024 * 1024 });
   } catch (e) { status = e.status ?? null; code = e.status ?? 1; stdout = `${e.stdout || ''}${e.stderr || ''}`; if (notes) notes.push(e.code === 'ENOBUFS' ? { cause: 'too-much-output', detail: 'the command printed more than 1 GB, so it was stopped before it finished' } : whyFailed(`${e.stderr || ''}\n${e.stdout || ''}`)); }
   if (codes) codes.push(status);
   return extract(stdout, code, m.extract, m.allowNonzero);
@@ -297,6 +297,26 @@ function runMetric(cwd, m, env, codes, notes) {
 // silently measuring those produced identical junk on both refs = a false
 // green. 'exit' mode consumes nonzero by design; anything else needs the
 // per-metric opt-in `allowNonzero: true`.
+// The shell a contract's commands run in. They are POSIX shell: pipes, single quotes, grep, cut, sort (the counts the
+// engine writes are such pipelines). On Windows execSync's default is cmd.exe, which reads single quotes as text and
+// whose sort is another program, so every count came out wrong there ("fewer tests" on a change that added one, seen
+// on sawbuck's Windows run, 2026-12-08). On Windows they run in the bash Git for Windows brings, found beside git itself
+// (never System32's bash.exe, which starts WSL). Elsewhere, and on a Windows machine with no Git bash, the default, as
+// before. Read once a process.
+let SHELL_FOUND;
+export function contractShell(platform = process.platform) {
+  if (platform !== 'win32') return undefined;
+  if (SHELL_FOUND !== undefined) return SHELL_FOUND || undefined;
+  SHELL_FOUND = '';
+  try {
+    let d = execFileSync('git', ['--exec-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    for (let i = 0; i < 4; i++) {
+      for (const b of ['bin/bash.exe', 'usr/bin/bash.exe']) { const p = join(d, b); if (existsSync(p)) { SHELL_FOUND = p; return p; } }
+      const up = dirname(d); if (up === d) break; d = up;
+    }
+  } catch { /* no git on PATH: the default shell */ }
+  return SHELL_FOUND || undefined;
+}
 function extract(stdout, code, mode, allowNonzero) {
   mode = mode || 'number';
   if (mode === 'exit') return code === 0 ? 1 : 0;
@@ -403,7 +423,7 @@ function bridgeEnv(repo, wt, cfg) {
 const OLD_PYTHON_SETUP = 'pip install -e . --quiet 2>/dev/null || true';
 function runSetup(wt, cfg, env) {
   if (!cfg.setup || cfg.setup === OLD_PYTHON_SETUP) return undefined;
-  try { const setupEnv = personEnv(env); execSync(cfg.setup, { cwd: wt, env: setupEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300_000, maxBuffer: 1024 * 1024 * 1024 }); return undefined; }
+  try { const setupEnv = personEnv(env); execSync(cfg.setup, { cwd: wt, env: setupEnv, shell: contractShell(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300_000, maxBuffer: 1024 * 1024 * 1024 }); return undefined; }
   catch (e) {
     const lines = `${e.stdout || ''}\n${e.stderr || ''}`.replace(/\x1b\[[0-9;]*m/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
     return { exit: e.status ?? null, lastLine: (lines[lines.length - 1] || '').slice(0, 200) };   // the metric goes inert → inconclusive
@@ -1138,7 +1158,7 @@ function writeBlobs(repo, targets) {
 }
 // the contract's own command, counted by file instead of in all: { file: count }
 const countByFile = (dir, def, env) => {
-  const out = execSync(def.cmd.replace(TRIP_TAIL, '| cut -d: -f1 | sort | uniq -c'), { cwd: dir, env: personEnv(env), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024, timeout: 120000 });
+  const out = execSync(def.cmd.replace(TRIP_TAIL, '| cut -d: -f1 | sort | uniq -c'), { cwd: dir, env: personEnv(env), shell: contractShell(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024, timeout: 120000 });
   return Object.fromEntries(out.split('\n').map((l) => l.match(/^\s*(\d+)\s+(.+)$/)).filter(Boolean).map((x) => [x[2].replace(/^\.\//, ''), +x[1]]));
 };
 // Map of metric name -> { file: [before, after] } for the tripwires among `defs`, over the files base..head touched.
