@@ -1,5 +1,8 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]   # main's own commits: the run the release lane's preflight reads
+  pull_request:        # a pull request's commits: once each, not twice
 jobs:
   test:
     runs-on: ubuntu-latest
