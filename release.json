@@ -12,9 +12,6 @@
   "moving_tag": "v0",
   "notes": "CHANGELOG.md",
   "again": "gh run rerun \"$(gh run list -R promptwheel-ai/promptwheel --workflow publish.yml --branch v{version} --limit 1 --json databaseId -q '.[0].databaseId')\" --failed -R promptwheel-ai/promptwheel",
-  "owner_after_tag": [
-    "approve the staged {version} on npm (the workflow only stages): https://www.npmjs.com/package/promptwheel"
-  ],
   "preflight": [
     {
       "what": "the tests",
