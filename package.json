@@ -1,7 +1,7 @@
 {
   "name": "promptwheel",
-  "version": "0.8.24",
-  "description": "A deterministic, zero-LLM check for your coding loop. A win must survive a re-run from the agent's source edits alone, so a test that went green by editing the test reads GAMED. Runs in CI or a Claude Code plugin.",
+  "version": "0.8.25",
+  "description": "The check engine inside Sawbuck. To check your agent's work, install sawbuck: npx -y sawbuck contract. This package stays for the engine's pins, its library API and its GitHub Action.",
   "type": "module",
   "bin": {
     "promptwheel": "bin/promptwheel.mjs"

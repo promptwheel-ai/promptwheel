@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.25 (2026-12-08): the engine inside Sawbuck
+
+- **The npm description and the README say what PromptWheel is now: the check engine inside Sawbuck.** To check an
+  agent's work, install sawbuck (`npx -y sawbuck contract`). Nothing in the engine changes: its pins, its library API,
+  its GitHub Action and its contract format work as before.
+
 ## 0.8.24 (2026-12-08): commands run in a POSIX shell on Windows
 
 - **On Windows, a contract's commands run in Git for Windows' bash.** The test command, the setup and the counts the
