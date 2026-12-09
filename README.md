@@ -1,6 +1,6 @@
 # PromptWheel
 
-PromptWheel is the engine inside Sawbuck. If you came for the tool, start at [github.com/sawbuck-ai/sawbuck](https://github.com/sawbuck-ai/sawbuck).
+PromptWheel is the engine inside [Sawbuck](https://github.com/sawbuck-ai/sawbuck). For the check, the hooks, the memory and the improve loop, use Sawbuck (`npx -y sawbuck contract`; the loop is `sawbuck improve`). This README documents the engine for those who call it directly: its library API, its Action, and its contract format.
 
 [![CI](https://github.com/promptwheel-ai/promptwheel/actions/workflows/ci.yml/badge.svg)](https://github.com/promptwheel-ai/promptwheel/actions/workflows/ci.yml) [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE) ![Node ≥18](https://img.shields.io/badge/node-%E2%89%A518-brightgreen) ![deps: zero](https://img.shields.io/badge/deps-zero-blue)
 
