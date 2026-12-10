@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.26 (unreleased): known-safe edits, and Rust's skip
+## 0.8.26 (2026-12-10): known-safe edits, and Rust's skip
 
 - **Known-safe edits of a protected file.** A mandate with `"knownSafe": true` lets through the merge gate's known-safe
   edits of a workflow or a release.json: a name, a timeout, a runner, the same allowlisted action pinned by a full
