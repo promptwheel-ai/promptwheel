@@ -1273,7 +1273,8 @@ test('run: the inert message says what happened: a command that could not run ke
     return { human: out[0].out, rep: reportOf(out[1].out), md: out[2].out };
   };
   const missing = mk('pw-no-such-test-runner --all');           // exit 127: the shell found no such command
-  assert.match(missing.human, /"tests_pass" never ran \(same value at both refs\): its command needs a build\/deps first/);
+  // 0.8.27 (mcp-tools-dev's note, 8129ef45): the line that names what is missing is said, with the setup/linkDirs advice kept
+  assert.match(missing.human, /"tests_pass" could not run here: [^\n]*pw-no-such-test-runner[^\n]*not found[^\n]*Install what it needs[^\n]*setup or linkDirs/);
   assert.equal(missing.rep.metrics[0].inert, true); assert.equal(missing.rep.metrics[0].ran, undefined);
   assert.match(missing.md, /it never runs/);
   const failing = mk('node -e "require(\'assert\').equal(1, 2)"');   // a test that plainly ran and failed
