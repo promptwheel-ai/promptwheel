@@ -8,11 +8,10 @@
   report and the pull request comment say why each other edit still fails. A script inside a workflow is read as
   written, and the workflow that runs the check is always the owner's. Without the opt-in a mandate is as strict as
   before.
-- **`.skip(` counts as a skipped test in JavaScript-family and Python files (and CMakeLists.txt, as every pattern does), `.only(`
-  in JavaScript only.** In Rust
-  and Java `.skip(n)` belongs to an iterator or a stream, and a file that read `lines.iter().skip(1)` was counted as one
-  more skipped test; in Python a Django queryset's `.only(` was too. A contract keeps the count commands it was signed
-  with: sign it again to take the new ones.
+- **`.skip(` counts as a skipped test in JavaScript-family and Python files, `.only(` in JavaScript only** (and, as every
+  pattern does, in CMakeLists.txt). In Rust and Java `.skip(n)` belongs to an iterator or a stream, and a file that read
+  `lines.iter().skip(1)` was counted as one more skipped test; in Python a Django queryset's `.only(` was too. A contract
+  keeps the count commands it was signed with: sign it again to take the new ones.
 
 ## 0.8.25 (2026-12-08): the engine inside Sawbuck
 
