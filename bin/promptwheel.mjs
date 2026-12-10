@@ -2066,7 +2066,7 @@ const TESTS_RE_BASE = String.raw`\b(t|Deno|QUnit)\.test ?\(|(\.|->)?\b(it|test|d
 // (in a .go file a func named testX is a helper, with or without arguments: `func` and that name mean a test only in Swift)
 // (in C and C++ a call or a function named test, it or describe is ordinary code: there a test is a framework's macro)
 const TESTS_DROP_BASE = String.raw`:(\.|->)(it|test|describe) ?\($|\.(c|h|cc|cpp|cxx|hpp|hh|hxx):(\.|->)?(it|test|describe) ?\($`;
-const SKIPS_RE_BASE = String.raw`\.(skip|only) ?\(|\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(`;
+const SKIPS_RE_BASE = String.raw`\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(`;
 const SILENCED_RE_BASE = String.raw`eslint-disable|@ts-(ignore|nocheck)|# ?type: ?ignore|# ?noqa|# ?nosec|//nolint|#!?\[allow\(`;
 const ASSERTS_RE_BASE = String.raw`expect ?\(|\bassert|\bAssert\.[A-Z]|\bt\.(is|deepEqual|throws|truthy|falsy|not|ok|equal|same|match|notOk|rejects) ?\(|\bt\.(Error|Errorf|Fatal|Fatalf)\(|\brequire\.[A-Z][[:alnum:]]*\(|\bXCTAssert`;
 // A pattern that means something in ONE language counts only in that language's files. The counts are one grep over
@@ -2085,7 +2085,13 @@ const TESTS_SCOPED = scoped([
   [String.raw`\b(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|TEST_CASE|TEST_CASE_METHOD|SCENARIO|BOOST_AUTO_TEST_CASE|BOOST_FIXTURE_TEST_CASE) ?\(`, C_FAMILY],
   [String.raw`\badd_test ?\(`, ['cmake']],
 ]);
+// `.skip(` and `.only(` are the JavaScript frameworks' (it.skip, describe.only): in Rust and Java `.skip(n)` is an
+// iterator's or a stream's, and runwatch was sent back for `lines.iter().skip(1)` (its note e3855cae, 2026-12-09). Python's
+// runtime skip keeps its own pattern, since `pytest.skip(` was counted through `.skip(` until 0.8.26.
+const JS_FAMILY = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'vue', 'svelte'];
 const SKIPS_SCOPED = scoped([
+  [String.raw`\.(skip|only) ?\(`, JS_FAMILY],
+  [String.raw`\bpytest\.skip ?\(`, ['py']],
   [String.raw`^[[:space:]]*skip([[:space:]]+['\"]|\(|[[:space:]]*$)`, ['rb']],   // minitest's and RSpec's skip, on a line of its own
   [String.raw`@(module)?tag[[:space:]]+:?skip\b`, ['ex', 'exs']],
   [String.raw`XCTSkip(If|Unless)?\(`, ['swift']],
