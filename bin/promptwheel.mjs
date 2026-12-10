@@ -619,6 +619,122 @@ function evaluatorMatcher(cfg) {
   return (p) => res.some((re) => re.test(p));
 }
 
+// KNOWN-SAFE EDITS OF A PROTECTED FILE (0.8.26; the one install's v1, the owner's C116, C119 "Stricter only", C120). A
+// rule that opts in (`knownSafe: true`, in the base's contract too: an opt-in a change adds does not ease that change)
+// lets through the merge gate's known-safe edits of a workflow or a release.json (framework
+// experiments/merge-gate/protected-paths.py), each on a fact read in the change; everything else needs the owner, with
+// the reason. A workflow is read line by line, by indentation, with no YAML parser (the engine has no dependencies):
+// what this reader cannot place (an anchor, a flow mapping over lines, a plain scalar over lines) goes to the owner.
+const SAFE_ORGS = new Set(['actions', 'github', 'shivammathur', 'softprops', 'pypa', 'docker', 'dorny']);
+const PUBLISHES = /npm (stage )?publish|twine upload|pypi-publish|gh release|git tag|git push .*tag|action-gh-release|vsce publish|cargo publish/i;
+const KEY_LINE = /^([A-Za-z0-9_.\/-]+|"[^"]*"|'[^']*'):(?:\s+(.*))?$/;
+function workflowEntries(text) {
+  const out = [], stack = [];
+  const lines = String(text).split('\n');
+  const pathOf = () => stack.map((f) => f.name).join('.').replace(/\.\[/g, '[');
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].replace(/\r$/, '');
+    const lead = raw.match(/^[ \t]*/)[0];
+    let c = raw.trim();
+    if (!c || c.startsWith('#')) continue;
+    if (lead.includes('\t')) return { bad: 'a tab in its indentation' };
+    if (c === '---' || c === '...' || c.startsWith('? ') || /^<<\s*:/.test(c)) return { bad: `"${c.slice(0, 20)}"` };
+    if (!/["']/.test(c)) c = c.replace(/\s+#.*$/, '');
+    let n = lead.length;
+    while (stack.length && stack[stack.length - 1].indent >= n) stack.pop();
+    if (c === '-' || c.startsWith('- ')) {
+      const parent = stack[stack.length - 1];
+      if (!parent) return { bad: 'a list at the top level' };
+      parent.items = (parent.items === undefined ? -1 : parent.items) + 1;
+      const rest = c.slice(1).replace(/^ +/, '');
+      if (!rest) { stack.push({ indent: n, name: `[${parent.items}]` }); out.push({ path: pathOf(), key: '', value: '', text: '-' }); continue; }
+      if (!KEY_LINE.test(rest)) {   // a scalar in a list (a matrix's values, a runner's labels)
+        if (/^[&*!{]/.test(rest)) return { bad: `"${rest.slice(0, 20)}"` };
+        out.push({ path: `${pathOf()}[]`, key: '[]', value: rest.replace(/^["']|["']$/g, ''), text: `- ${rest}` });
+        continue;
+      }
+      stack.push({ indent: n, name: `[${parent.items}]` });
+      n += c.length - rest.length; c = rest;
+    }
+    const kv = c.match(KEY_LINE);
+    if (!kv) return { bad: `a line it cannot place: "${c.slice(0, 40)}"` };
+    const key = kv[1].replace(/^["']|["']$/g, ''), value = (kv[2] || '').trim();
+    if (/^[&*!]/.test(value) || (/^\{/.test(value) && !/\}$/.test(value)) || (/^\[/.test(value) && !/\]$/.test(value))) return { bad: `the value of ${key}: "${value.slice(0, 20)}"` };
+    stack.push({ indent: n, name: key });
+    out.push({ path: pathOf(), key, value, text: `${key}: ${value}` });
+    if (/^[|>][-+0-9]*$/.test(value)) {   // a block scalar: its lines are its value
+      while (i + 1 < lines.length && (!lines[i + 1].trim() || lines[i + 1].match(/^ */)[0].length > n)) {
+        i++; if (lines[i].trim()) out.push({ path: pathOf(), key, value: lines[i].trim(), text: lines[i].trim() });
+      }
+    }
+  }
+  return { entries: out };
+}
+const usesOk = (a, b) => { const [x, xr] = String(a).split('@'), [y, yr] = String(b).split('@'); return !!xr && !!yr && x === y && SAFE_ORGS.has(x.split('/')[0]) && /^[0-9a-f]{40}$/.test(yr); };
+const flowList = (v) => String(v).replace(/^\[|\]$/g, '').split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+function workflowSafe(file, oldText, newText) {
+  const a = workflowEntries(oldText), b = workflowEntries(newText);
+  if (a.bad || b.bad) return `${file}: YAML this check does not read (${a.bad || b.bad})`;
+  const keyOf = (e) => `${e.path}\t${e.text}`;
+  const minus = (from, take) => { const left = new Map(); for (const e of take) left.set(keyOf(e), (left.get(keyOf(e)) || 0) + 1); return from.filter((e) => { const k = keyOf(e); if ((left.get(k) || 0) > 0) { left.set(k, left.get(k) - 1); return false; } return true; }); };
+  const gone = minus(a.entries, b.entries), came = minus(b.entries, a.entries);
+  if (!gone.length && !came.length) return '';
+  const why = [];
+  const jobOf = (p) => (p.match(/^jobs\.([^.[]+)/) || [])[1];
+  const touched = new Set([...gone, ...came].map((e) => jobOf(e.path)).filter(Boolean));
+  const publishing = new Set([...touched].filter((job) => [a.entries, b.entries].some((list) => PUBLISHES.test(list.filter((e) => jobOf(e.path) === job).map((e) => e.text).join('\n')))));
+  for (const job of publishing) why.push(`job ${job} publishes or tags, and it changed`);
+  let priv = false; try { priv = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).repository.private === true; } catch { /* nothing says it is private */ }
+  const matrix = new Map(), uses = new Map(), said = new Set();
+  for (const [side, list] of [['gone', gone], ['came', came]]) for (const e of list) {
+    const p = e.path, add = side === 'came';
+    if (publishing.has(jobOf(p))) continue;
+    if (/^on(\.|\[|$)/.test(p)) { why.push(add && /pull_request_target|workflow_run/.test(e.text) ? 'a trigger that runs with secrets on others\' code' : 'its triggers changed'); continue; }
+    if (add && /secrets\./.test(e.text)) { why.push(`${p}: a new secrets reference`); continue; }
+    if (/^(jobs\.[^.]+(\.steps\[\d+\])?\.)?name$/.test(p)) continue;
+    if (/^jobs\.[^.]+(\.steps\[\d+\])?\.timeout-minutes$/.test(p)) continue;
+    if (/^(jobs\.[^.]+\.)?concurrency(\.|$)/.test(p)) continue;
+    if (/^jobs\.[^.]+\.runs-on(\[\])?$/.test(p)) {
+      if (add && /self-hosted/.test(e.text) && !/github\.repository/.test(e.text) && !priv) why.push(`${p}: a self-hosted runner in a repository GitHub does not say is private (a stranger's pull request would run on that machine)`);
+      continue;
+    }
+    if (/^jobs\.[^.]+(\.steps\[\d+\])?\.continue-on-error$/.test(p)) { if (add && e.value !== 'false') why.push(`${p}: continue-on-error set to ${e.value} (only stricter is known-safe)`); continue; }
+    const mx = p.match(/^(jobs\.[^.]+\.strategy\.matrix\.[^.[]+)(\[\])?$/);
+    if (mx && !/\.(include|exclude)$/.test(mx[1])) { const m = matrix.get(mx[1]) || { gone: [], came: [] }; m[side].push(...(mx[2] ? [e.value] : flowList(e.value))); matrix.set(mx[1], m); continue; }
+    if (/^jobs\.[^.]+\.steps\[\d+\]\.uses$/.test(p)) { const u = uses.get(p) || {}; u[side] = e.value; uses.set(p, u); continue; }
+    if (!said.has(p)) { said.add(p); why.push(`${p} changed`); }
+  }
+  for (const [k, m] of matrix) { const kept = new Set(m.came); const lost = m.gone.filter((v) => !kept.has(v)); if (lost.length) why.push(`${k}: a matrix value removed (${lost.join(', ')}; only stricter is known-safe)`); }
+  for (const [p, u] of uses) if (!(u.gone && u.came && usesOk(u.gone, u.came))) why.push(`${p}: uses changed (known-safe only as the same action, from an allowlisted org, pinned by a full commit)`);
+  return why.length ? `${file}: ${[...new Set(why)].join('; ')}` : '';
+}
+const stableJson = (x) => JSON.stringify(x, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((y) => [y, v[y]])) : v));
+function releaseJsonSafe(file, oldText, newText) {
+  let a, b; try { a = JSON.parse(oldText); b = JSON.parse(newText); } catch { return `${file}: does not read as JSON`; }
+  const why = [];
+  for (const key of ['release', 'after_release', 'again', 'tag', 'remote', 'branch', 'moving_tag', 'github_release', 'version']) if (stableJson(a[key]) !== stableJson(b[key])) why.push(`${key} changed`);
+  for (const key of ['preflight', 'after']) {
+    const now = new Set((Array.isArray(b[key]) ? b[key] : []).map(stableJson));
+    const lost = (Array.isArray(a[key]) ? a[key] : []).filter((c) => !now.has(stableJson(c))).map((c) => (c && c.what) || '?');
+    if (lost.length) why.push(`${key} check removed or changed: ${lost.join(', ').slice(0, 200)}`);
+  }
+  return why.length ? `${file}: ${why.join('; ')}` : '';
+}
+function knownSafeEdit(repo, base, head, file) {
+  const show = (ref) => { try { return execFileSync('git', ['-C', repo, 'show', `${ref}:${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 8 << 20 }); } catch { return null; } };
+  const was = show(base), now = show(head);
+  if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file)) {
+    if (was === null) return `${file}: a new workflow`;
+    if (now === null) return `${file}: a workflow removed`;
+    return workflowSafe(file, was, now);
+  }
+  if (/(^|\/)release\.json$/.test(file)) {
+    if (was === null || now === null) return `${file}: added or removed`;
+    return releaseJsonSafe(file, was, now);
+  }
+  return `${file}: a protected file of a kind this check does not read`;
+}
+
 // mandates: named hard rules that compile to a deterministic gate. A protected-path mandate
 // forbids ANY change to its paths (same glob semantics as evaluatorPaths). A hit fails the gate
 // regardless of metrics and rides at the top of the report; mandates inherit through `extends`,
@@ -639,6 +755,7 @@ function checkMandates(repo, base, head, cfg, baseMandates) {
   // a rule this change adds does not apply to the change adding it: the commit that signs a contract adds the
   // very files the contract protects. Deleting or narrowing a rule stays caught, through the base list above.
   const baseNames = new Set((Array.isArray(baseMandates) ? baseMandates : []).map((m) => m && m.name));
+  const baseKnownSafe = new Set((Array.isArray(baseMandates) ? baseMandates : []).filter((m) => m && m.knownSafe === true).map((m) => m.name));
   const mandates = [...headList.filter((m) => m && baseNames.has(m.name)), ...kept];
   if (!mandates.length) return [];
   let changed = [];
@@ -648,8 +765,12 @@ function checkMandates(repo, base, head, cfg, baseMandates) {
     const pats = (Array.isArray(m.paths) ? m.paths : []).filter((s) => typeof s === 'string' && s.trim());
     if (!pats.length) continue;
     const res = pats.map(globToRe);
-    const hit = changed.filter((f) => res.some((re) => re.test(f)));
-    if (hit.length) out.push({ name: String(m.name || 'mandate'), reason: m.reason ? String(m.reason).slice(0, 300) : '', files: hit.slice(0, 20), ...(m.allowable ? { allowable: m.allowable } : {}), ...(m.__removed ? { removed: true } : {}), ...(m.__edited ? { edited: true } : {}) });
+    let hit = changed.filter((f) => res.some((re) => re.test(f))), why = [];
+    if (hit.length && m.knownSafe === true && baseKnownSafe.has(m.name)) {   // 0.8.26: the known-safe edits pass; the rest are said
+      const judged = hit.map((f) => [f, knownSafeEdit(repo, base, head, f)]);
+      hit = judged.filter(([, w]) => w).map(([f]) => f); why = judged.map(([, w]) => w).filter(Boolean);
+    }
+    if (hit.length) out.push({ name: String(m.name || 'mandate'), reason: m.reason ? String(m.reason).slice(0, 300) : '', files: hit.slice(0, 20), ...(why.length ? { why: why.slice(0, 20) } : {}), ...(m.allowable ? { allowable: m.allowable } : {}), ...(m.__removed ? { removed: true } : {}), ...(m.__edited ? { edited: true } : {}) });
   }
   // one entry per name: the head version and the edited base version of a rule merge (files unioned)
   const merged = [];
@@ -657,6 +778,7 @@ function checkMandates(repo, base, head, cfg, baseMandates) {
     const prev = merged.find((x) => x.name === v.name);
     if (!prev) { merged.push(v); continue; }
     prev.files = [...new Set([...prev.files, ...v.files])].slice(0, 20);
+    if (v.why) prev.why = [...new Set([...(prev.why || []), ...v.why])].slice(0, 20);
     if (v.edited) prev.edited = true;
     if (!prev.reason && v.reason) prev.reason = v.reason;
   }
@@ -2401,6 +2523,7 @@ function printHuman(r) {
   console.log(`\nPromptWheel  ${r.base} → ${r.head}${r.repeat > 1 ? `  (×${r.repeat})` : ''}\n`);
   if (r.baseMeasured) console.log(`  base: measured ${r.baseMeasured} and kept (--base-cache), not run again\n`);
   if (r.mandates) for (const md of r.mandates) console.log(`  ⛔ MANDATE "${md.name}" violated${md.reason ? ': ' + md.reason : ''}  (touched: ${md.files.join(', ')})${md.removed ? '  [deleted in this same change; a mandate stays in force for the change that removes it]' : md.edited ? '  [edited in this same change; the version before the change stays in force for the change that edits it]' : ''}`);
+  if (r.mandates) for (const md of r.mandates) for (const w of (md.why || [])) console.log(`     not a known-safe edit: ${w}`);
   for (const m of r.metrics) {
     const tag = m.guard ? (m.ok ? 'guard✓' : 'GUARD✗') : 'info';
     const d = m.delta == null ? 'n/a' : (m.delta > 0 ? `+${m.delta}` : `${m.delta}`);

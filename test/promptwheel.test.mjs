@@ -504,6 +504,21 @@ test('run: where a rule opts in, the merge gate\'s known-safe edits of a workflo
   owner('without the opt-in, a timeout still needs the owner', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n') }, 'workflows-frozen', { optIn: false });
 });
 
+test('run: an opt-in to known-safe edits that a change adds does not ease that change', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-safe-optin-'));
+  const g = (a) => execFileSync('git', a, { cwd: d });
+  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(d, '.gitignore'), '.promptwheel/\n');
+  const cfg = (optIn) => JSON.stringify({ linkNodeModules: false, mandates: [{ name: 'workflows-frozen', paths: ['.github/workflows/**'], allowable: 'flag', ...(optIn ? { knownSafe: true } : {}) }], metrics: [{ name: 'todos', cmd: 'grep -c TODO app.js || true', extract: 'number', direction: 'down', guard: true }] });
+  writeFileSync(join(d, 'promptwheel.config.json'), cfg(false)); mkdirSync(join(d, '.github/workflows'), { recursive: true });
+  writeFileSync(join(d, '.github/workflows/ci.yml'), CI_WF); writeFileSync(join(d, 'app.js'), 'x\n'); commitAll(d, 'base');
+  writeFileSync(join(d, 'promptwheel.config.json'), cfg(true));
+  writeFileSync(join(d, '.github/workflows/ci.yml'), CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n')); commitAll(d, 'opt in and edit');
+  const r = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json']); rmSync(d, { recursive: true, force: true });
+  const rep = JSON.parse(r.out);
+  assert.ok((rep.mandates || []).some((md) => md.name === 'workflows-frozen'), `the same change's opt-in does not let its own workflow edit through: ${JSON.stringify(rep.mandates)}`);
+});
+
 // ----------------------------------------------------------- integration: provenance receipt
 test('run: report carries a reproducible provenance receipt', () => {
   const d = tmpRepo([TODOS]);
