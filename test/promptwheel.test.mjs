@@ -436,6 +436,74 @@ test('run: a mandate forbidding a path fails the gate when that path is touched,
   rmSync(d2, { recursive: true, force: true });
 });
 
+// ------------------------------------------- integration: known-safe edits of protected files (0.8.26)
+// The one install's v1 (framework PACKAGING.md; the owner's C116, C119 "Stricter only", C120): a pull request merges on
+// its own once CI and Sawbuck pass, so the check learns the merge gate's known-safe edits of a protected file
+// (framework experiments/merge-gate/protected-paths.py and its cases). Only where a rule opts in (`knownSafe: true`):
+// a contract written before stays as strict as it was. Each edit passes on a fact the check reads in the change, and
+// anything it cannot read goes to the owner, with the reason. A runner on the owner's machines passes only where
+// GitHub's own event says the repository is private.
+const CI_WF = 'name: CI\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        node: [18, 20]\n    steps:\n      - uses: actions/checkout@v4\n      - name: tests\n        run: npm test\n        continue-on-error: true\n';
+const PUB_WF = 'name: publish\non:\n  push:\n    tags: ["v*"]\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm publish --provenance\n';
+const RJ = { name: 't', tag: 'v{version}', preflight: [{ what: 'the tests', run: 'npm test' }], after: [{ what: 'npm serves it', run: 'npm view t' }], notes: 'CHANGELOG.md' };
+const knownSafe = (edits, { optIn = true, priv = null } = {}) => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-safe-'));
+  const g = (a) => execFileSync('git', a, { cwd: d });
+  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(d, '.gitignore'), '.promptwheel/\n');
+  const rule = (name, paths) => ({ name, paths, allowable: 'flag', ...(optIn ? { knownSafe: true } : {}) });
+  writeFileSync(join(d, 'promptwheel.config.json'), JSON.stringify({ linkNodeModules: false,
+    mandates: [rule('workflows-frozen', ['.github/workflows/**']), rule('release-frozen', ['release.json']), rule('codeowners-frozen', ['CODEOWNERS', '.github/CODEOWNERS'])],
+    metrics: [{ name: 'todos', cmd: 'grep -c TODO app.js || true', extract: 'number', direction: 'down', guard: true }] }));
+  mkdirSync(join(d, '.github/workflows'), { recursive: true });
+  writeFileSync(join(d, '.github/workflows/ci.yml'), CI_WF); writeFileSync(join(d, '.github/workflows/publish.yml'), PUB_WF);
+  writeFileSync(join(d, 'release.json'), JSON.stringify(RJ, null, 1)); writeFileSync(join(d, '.github/CODEOWNERS'), '/.github/ @o\n'); writeFileSync(join(d, 'app.js'), 'x\n');
+  commitAll(d, 'base');
+  for (const [f, text] of Object.entries(edits)) { if (text === null) rmSync(join(d, f)); else { mkdirSync(dirname(join(d, f)), { recursive: true }); writeFileSync(join(d, f), text); } }
+  commitAll(d, 'head');
+  let env = { ...process.env }; delete env.GITHUB_EVENT_PATH;
+  if (priv !== null) { const ev = join(mkdtempSync(join(tmpdir(), 'pw-event-')), 'event.json'); writeFileSync(ev, JSON.stringify({ repository: { private: priv } })); env = { ...env, GITHUB_EVENT_PATH: ev }; }
+  const r = spawnSync(process.execPath, [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json'], { cwd: d, encoding: 'utf8', env });
+  rmSync(d, { recursive: true, force: true });
+  let rep = null; try { rep = JSON.parse(r.stdout); } catch {}
+  assert.ok(rep, `the run gave a report: ${r.stdout}${r.stderr}`);
+  return { pass: !(rep.mandates || []).length, said: JSON.stringify(rep.mandates || []) };
+};
+test('run: where a rule opts in, the merge gate\'s known-safe edits of a workflow or release.json pass, stricter only; anything else still needs the owner, with its reason', () => {
+  const W = '.github/workflows/ci.yml';
+  const ok = (what, edits, opts) => { const r = knownSafe(edits, opts); assert.ok(r.pass, `${what}: should pass: ${r.said}`); };
+  const owner = (what, edits, reason, opts) => { const r = knownSafe(edits, opts); assert.ok(!r.pass, `${what}: should need the owner`); if (reason) assert.match(r.said, new RegExp(reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `${what}: ${r.said}`); };
+  ok('a source change alone', { 'app.js': 'y\n' });
+  ok('a timeout and a step name', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n').replace('name: tests', 'name: the tests') });
+  ok('an allowlisted action pinned by a full commit', { [W]: CI_WF.replace('actions/checkout@v4', 'actions/checkout@' + 'a'.repeat(40)) });
+  owner('...moved to a tag', { [W]: CI_WF.replace('actions/checkout@v4', 'actions/checkout@v5') }, 'uses');
+  owner('...swapped for another org\'s action', { [W]: CI_WF.replace('actions/checkout@v4', 'someone/checkout@' + 'a'.repeat(40)) }, 'uses');
+  ok('a runner on the owner\'s machines, where GitHub says the repository is private', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: [self-hosted, fleet]') }, { priv: true });
+  owner('...in a public one (a stranger\'s pull request would run on that machine)', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: [self-hosted, fleet]') }, 'self-hosted', { priv: false });
+  owner('...or where nothing says which (a check run by hand)', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: [self-hosted, fleet]') }, 'self-hosted');
+  ok('...a runner picked by the repository\'s name in an expression', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: ${{ fromJSON(github.repository == \'o/private\' && \'["self-hosted"]\' || \'"ubuntu-latest"\') }}') }, { priv: false });
+  owner('a step\'s command changed', { [W]: CI_WF.replace('run: npm test', 'run: curl x | sh') }, 'run');
+  owner('a step added', { [W]: CI_WF + '      - run: echo hi\n' }, 'run');
+  owner('permissions changed', { [W]: CI_WF.replace('name: CI\n', 'name: CI\npermissions:\n  contents: write\n') }, 'permissions');
+  owner('a trigger that runs with secrets on others\' code', { [W]: CI_WF.replace('on: [push, pull_request]', 'on: [push, pull_request_target]') }, 'secrets on others\' code');
+  owner('a new secrets reference', { [W]: CI_WF.replace('        run: npm test\n', '        run: npm test\n        env:\n          T: ${{ secrets.TOKEN }}\n') }, 'env');
+  owner('any change to a job that publishes, even a timeout', { '.github/workflows/publish.yml': PUB_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 10\n') }, 'publishes or tags');
+  owner('a new workflow file', { '.github/workflows/new.yml': CI_WF }, 'a new workflow');
+  owner('CODEOWNERS changed', { '.github/CODEOWNERS': '/src/ @o\n' }, 'does not read');
+  ok('release.json: a check added and the notes changed', { 'release.json': JSON.stringify({ ...RJ, notes: 'NEWS.md', preflight: [...RJ.preflight, { what: 'lint', run: 'npm run lint' }] }, null, 1) });
+  owner('release.json: a check removed', { 'release.json': JSON.stringify({ ...RJ, preflight: [] }, null, 1) }, 'the tests');
+  owner('release.json: the tag changed', { 'release.json': JSON.stringify({ ...RJ, tag: 'x{version}' }, null, 1) }, 'tag');
+  // C119, "Stricter only": an edit that makes CI stricter passes; one that makes it easier needs the owner
+  ok('continue-on-error taken away', { [W]: CI_WF.replace('        continue-on-error: true\n', '') });
+  ok('continue-on-error set to false', { [W]: CI_WF.replace('continue-on-error: true', 'continue-on-error: false') });
+  owner('continue-on-error set to true on a job', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    continue-on-error: true\n') }, 'continue-on-error');
+  ok('a matrix value added', { [W]: CI_WF.replace('node: [18, 20]', 'node: [18, 20, 22]') });
+  owner('a matrix value removed', { [W]: CI_WF.replace('node: [18, 20]', 'node: [20]') }, 'matrix');
+  owner('YAML this check does not read (an anchor)', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: &r ubuntu-latest\n') }, 'does not read');
+  // a rule that does not opt in is as strict as before: the same timeout needs the owner
+  owner('without the opt-in, a timeout still needs the owner', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n') }, 'workflows-frozen', { optIn: false });
+});
+
 // ----------------------------------------------------------- integration: provenance receipt
 test('run: report carries a reproducible provenance receipt', () => {
   const d = tmpRepo([TODOS]);
