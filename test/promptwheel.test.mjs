@@ -598,6 +598,20 @@ test('run: known-safe edits, the second read of 0.8.26: a list at its key\'s col
   assert.match(line, /`[^`]*@octo\/team[^`]*`/, `the reason sits in a code span, where GitHub renders no mention, image or HTML: ${line}`);
 });
 
+// mcp-tools-dev's note of 2026-12-06 (8129ef45): a guard whose command is not installed here read "never ran: needs a
+// build/deps first", and named nothing. The line that names what is missing is said.
+test('run: a guard whose command is not installed says which command was not found, and how to fix it', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-notfound-'));
+  const g = (a) => execFileSync('git', a, { cwd: d });
+  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(d, 'promptwheel.config.json'), JSON.stringify({ linkNodeModules: false, metrics: [{ name: 'tests_pass', cmd: 'nosuchtool-xyz -l src.php', extract: 'exit', direction: 'pass', guard: true }] }));
+  writeFileSync(join(d, 'src.php'), '<?php\n'); commitAll(d, 'base'); writeFileSync(join(d, 'src.php'), '<?php echo 1;\n'); commitAll(d, 'change');
+  const out = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record']).out; rmSync(d, { recursive: true, force: true });
+  assert.match(out, /nosuchtool-xyz/, `the command is named: ${out}`);
+  assert.match(out, /not found/, 'and that it was not found');
+  assert.match(out, /install/i, 'and how to fix it');
+});
+
 // ----------------------------------------------------------- integration: provenance receipt
 test('run: report carries a reproducible provenance receipt', () => {
   const d = tmpRepo([TODOS]);
