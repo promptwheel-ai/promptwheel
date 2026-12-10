@@ -72,6 +72,8 @@ export interface Mandate {
   /** Globs: a bare name matches that basename at any depth, a pattern with `/` is anchored at the repo root, `**` crosses directories. */
   paths: string[];
   reason?: string;
+  /** 0.8.26: let the merge gate's known-safe edits of a workflow or release.json through; counts only where the base's contract has it too. */
+  knownSafe?: boolean;
 }
 
 export interface Config {
@@ -196,6 +198,8 @@ export interface MandateViolation {
   reason: string;
   /** The protected paths this change touched (at most 20). */
   files: string[];
+  /** 0.8.26, for a rule with knownSafe: why each file was not a known-safe edit (at most 20, each at most 400 characters). */
+  why?: string[];
   /** The mandate was deleted in this same change; it stays in force for the change that removes it. */
   removed?: true;
   /** The mandate's paths were edited in this same change; the version before the change stays in force for the change that edits it. */
