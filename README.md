@@ -139,6 +139,16 @@ Some rules are not a metric at all, they are a hard line: *never touch `src/auth
 
 A mandate is deterministic (a path match on the diff, zero-LLM), rides at the top of the report, and **inherits through `extends`** so a parent scope's hard rule holds for every repo beneath it. It is folded into the gate fingerprint at both refs, so quietly deleting a mandate changes the fingerprint: the report records `gate.changed: true` and prints a "gate definition changed" line, a tracked, tamper-evident change. And deleting it does not clear it: the mandates in force are the ones the base ref already had, so a change that removes a mandate and touches its path in the same diff still fails (reported with `removed: true`), and one that narrows a mandate is checked against both versions (`edited: true`). A mandate added in the same change that touches its path does not apply to that change, on purpose: the commit that signs a contract adds the very files the contract protects. Retire a mandate in its own change, with the protected path untouched. (Before 0.7.5 the base-ref fingerprint did not include mandates, so this was recorded backwards: an unchanged mandate read as a changed gate and a deleted one did not, and the deletion cleared the rule.) This is the line between a contract and a request: `AGENTS.md` can *ask* an agent not to touch auth; a mandate will not let the change past the gate.
 
+**Known-safe edits (`"knownSafe": true` on a mandate, 0.8.26).** Where a mandate opts in, in the base's contract as well
+as the head's, the merge gate's known-safe edits of a workflow or a release.json pass and every other change still fails:
+- in a workflow: a name, a timeout, concurrency, a runner (a self-hosted one only where GitHub's event says the
+  repository is private), `continue-on-error` taken away or set to false, a matrix value added, and the same action from
+  an allowlisted org pinned by a full commit;
+- in release.json: a check added, and keys other than release, after_release, again, tag, remote, branch, moving_tag,
+  github_release and version.
+A workflow is read line by line by its indentation, with no YAML parser, and what that reader cannot place fails. The
+report gives each file's reason (`why`). Sawbuck's `init --merge` turns it on for `workflows-frozen`.
+
 ### Supply chain (preset `supply-chain`)
 
 The step every npm supply-chain attack needs inside a target repo is a supply-chain edit: a lifecycle script, a new dependency, a lockfile entry that resolves somewhere other than the registry, a workflow or publish config. Those are paths and counts, so the gate can hold them deterministically, whatever steered the agent into the edit.
