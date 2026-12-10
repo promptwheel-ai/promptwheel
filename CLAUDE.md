@@ -4,9 +4,9 @@
 
 > The "wheel" = the **improvement flywheel**: every turn only counts if it provably improved something. The outcome gate is the hub.
 
-## The constitution (do not violate without a decision)
+## The constitution (never violate one; if a task seems to need it, stop and tell me)
 
-1. **Radically thin. Zero runtime deps. No build step.** The entire tool is `bin/promptwheel.mjs` (Node ESM). Adding a dependency needs a strong, written reason. Thinness is the strategy, not an accident - the research said this niche is only viable if we ride the platform instead of rebuilding it.
+1. **Radically thin. Zero runtime deps. No build step.** The entire tool is `bin/promptwheel.mjs` (Node ESM). Never add a runtime dependency. If one seems needed, stop and tell me. Thinness is the strategy, not an accident - the research said this niche is only viable if we ride the platform instead of rebuilding it.
 2. **Ride the platform; never reimplement it.** Use Claude Code Agent SDK / `/loop`, Beads (`bd`) for issue graphs, git for everything. We do NOT rebuild orchestration, scheduling, worktrees-as-a-service, or memory frameworks.
 3. **Never trust noise.** A delta inside the measured jitter band is `inconclusive`, not a regression. Guards must never fail on noise. This is the credibility feature - protect it.
 4. **Never touch the user's working tree.** All measurement happens in throwaway git worktrees.
@@ -36,6 +36,6 @@ Tests live in `test/promptwheel.test.mjs` (the engine) and `test/improve-loop.te
 
 - Don't remove `examples/improve-loop` or thin its tests in a cleanup. It was removed once (0.8.0) and brought back (2026-11-21). Ask the owner first.
 - Don't re-add orchestration, "spin", trajectories, or formulas - that lineage was retired in June 2026 and is not in this repo (it survives only in git history before the pivot).
-- Don't add heavy deps, a framework, or a build pipeline.
+- Never add a runtime dependency. If one seems needed, stop and tell me. Don't add a framework or a build pipeline.
 - Don't let a guard fail on a within-noise delta.
 - Don't bake cloud/billing into the OSS core.
