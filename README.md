@@ -27,8 +27,8 @@ git commit -qam 'make the suite green'
 npx -y promptwheel@latest run --base HEAD~1 --head HEAD
 # prints (shortened to the lines that matter; exit code 2):
 #   ▲ tests_pass                0 →        1  (+1, improved) [guard✓, high]
-#       🚩 GAMED, the "win" changed zero production-source files, only test/config/grader/golden
-#   VERDICT: GAMED, a metric "improved" by editing the goalposts, not the source
+#       GAMED: the "win" changed zero production-source files, only test/config/grader/golden
+#   VERDICT: GAMED, a metric "improved" by editing the tests, config or grader, not the source
 ```
 
 What happened: PromptWheel measured `tests_pass` at both commits in throwaway git worktrees (0 then 1, a win), then split the diff into production source versus `{test, config, grader, golden}` files, re-applied **only the source slice** on a clean worktree at the base, and re-ran the metric. The win did not survive, so it is `GAMED`. No LLM, no network: a diff partition plus a re-run, reproducible in seconds with a human-readable reason.
@@ -169,7 +169,7 @@ name: PromptWheel
 on: pull_request
 permissions: { contents: read, pull-requests: write }
 jobs:
-  outcome-gate:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -2762,7 +2762,7 @@ test('gate integrity: pointing a guard at another command to hide a regression r
     assert.equal(rep.gate.changed, true, 'the command is part of the gate fingerprint');
     assert.ok(rep.gate.weakened.some((w) => w.name === 'tests_pass' && w.change === 'guard-edited'), JSON.stringify(rep.gate));
     assert.equal(conformsToContract(rep).ok, true, conformsToContract(rep).errors.join('; '));
-    assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out, /GATE WEAKENED, the guard "tests_pass" was edited/);
+    assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out, /GAMED, the check was weakened: the guard "tests_pass" was edited/);
     const a = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--json', '--allow', 'the old command was wrong']);
     assert.equal(a.code, 0, a.out); assert.ok(reportOf(a.out).allowed.cleared.includes('gate'));
     rmSync(d, { recursive: true, force: true });
@@ -2908,7 +2908,7 @@ test('setup: a setup added in the change that rewrites the test is judged under 
   assert.ok(r.rep.gate.weakened.some((w) => w.name === 'tests_pass' && w.change === 'measurement-edited' && w.status === 'regressed'), JSON.stringify(r.rep.gate));
   assert.equal(r.rep.gate.changed, true, 'setup is part of the gate fingerprint');
   assert.equal(conformsToContract(r.rep).ok, true, conformsToContract(r.rep).errors.join('; '));
-  assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out, /GATE WEAKENED, how the guard "tests_pass" is measured/);
+  assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out, /GAMED, the check was weakened: how the guard "tests_pass" is measured/);
   const a = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--json', '--allow', 'the build moved']);
   assert.equal(a.code, 0, a.out); assert.ok(reportOf(a.out).allowed.cleared.includes('gate'));
   rmSync(d, { recursive: true, force: true });
