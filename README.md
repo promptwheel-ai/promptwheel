@@ -145,9 +145,9 @@ as the head's, the merge gate's known-safe edits of a workflow or a release.json
   repository is private), `continue-on-error` taken away or set to false, a matrix value added, and the same action from
   an allowlisted org pinned by a full commit;
 - in release.json: a check added, and keys other than release, after_release, again, tag, remote, branch, moving_tag,
-  github_release and version.
+  github_release, version, prepare, ships and way_back.
 A workflow is read line by line by its indentation, with no YAML parser, and what that reader cannot place fails. The
-report gives each file's reason (`why`). Sawbuck's `init --merge` turns it on for `workflows-frozen`.
+report gives each file's reason (`why`). Sawbuck's `init --merge` (sawbuck 0.3.0) turns it on for `workflows-frozen`.
 
 ### Supply chain (preset `supply-chain`)
 

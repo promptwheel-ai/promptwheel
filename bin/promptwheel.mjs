@@ -631,7 +631,7 @@ function evaluatorMatcher(cfg) {
 const SAFE_ORGS = new Set(['actions', 'github', 'shivammathur', 'softprops', 'pypa', 'docker', 'dorny']);
 const PUBLISH_WORDS = /npm (stage )?publish|twine upload|pypi-publish|gh release|git tag|action-gh-release|vsce publish|cargo publish/i;
 const publishes = (text) => { const t = String(text).replace(/\s+/g, ' '); if (PUBLISH_WORDS.test(t)) return true; const i = t.search(/git push/i); return i >= 0 && /tag/i.test(t.slice(i)); };
-const RUNS_THIS_CHECK = /promptwheel-ai\/promptwheel|sawbuck-ai\/sawbuck|\bnpx\b[^\n]*\bsawbuck\b|\bpromptwheel (run|check)\b/;
+const RUNS_THIS_CHECK = /promptwheel-ai\/promptwheel|sawbuck-ai\/sawbuck|\b(sawbuck|promptwheel)(@\S*)?\s+(run|check|contract)\b|\b(promptwheel|sawbuck)\.mjs\b|\bnpx\b[^\n]*\bsawbuck\b/;
 const KEY_LINE = /^([A-Za-z0-9_.\/-]+|"[^"]*"|'[^']*'):(?:[ ]+(.*))?$/;
 const MAX_LINE = 4000, MAX_FILE = 256 * 1024;
 // the text before a comment: a # after a space, outside quotes
@@ -639,7 +639,7 @@ function beforeComment(c) {
   let q = '';
   for (let i = 0; i < c.length; i++) {
     const ch = c[i];
-    if (q) { if (ch === q) q = ''; continue; }
+    if (q) { if (q === '"' && ch === '\\') { i++; continue; } if (q === "'" && ch === "'" && c[i + 1] === "'") { i++; continue; } if (ch === q) q = ''; continue; }
     if (ch === '"' || ch === "'") { if (i === 0 || /[\s:\[,{-]/.test(c[i - 1])) q = ch; continue; }
     if (ch === '#' && i > 0 && /\s/.test(c[i - 1])) return c.slice(0, i).replace(/\s+$/, '');
   }
@@ -663,6 +663,7 @@ function workflowEntries(text) {
     const item = c === '-' || c.startsWith('- ');
     // a list may sit at its key's own indentation (`steps:` then `- run:` in the same column): that key stays open
     while (stack.length) { const top = stack[stack.length - 1]; if (top.indent > n || (top.indent === n && !(item && top.opener))) stack.pop(); else break; }
+    if (stack.length && stack[stack.length - 1].indent < n) stack[stack.length - 1].opener = false;   // it has a deeper child now (the second read)
     if (item) {
       const parent = stack[stack.length - 1];
       if (!parent) return { bad: 'a list at the top level' };
@@ -684,6 +685,7 @@ function workflowEntries(text) {
     if (/^[&*!]/.test(value) || (/^\{/.test(value) && !/\}$/.test(value)) || (/^\[/.test(value) && !/\]$/.test(value))) return { bad: `the value of ${key}: "${value.slice(0, 20)}"` };
     if (/^\[.*\]$/.test(value) && value.slice(1, -1).split(',').some((v) => /^\s*[&*!]/.test(v) || /:\s/.test(v))) return { bad: `the list in ${key}: "${value.slice(0, 20)}"` };
     if (!/^["'[{]/.test(value) && /:\s/.test(value)) return { bad: `the value of ${key}: "${value.slice(0, 20)}"` };
+    if ((/^"/.test(value) && !/^"(?:[^"\\]|\\.)*"$/.test(value)) || (/^'/.test(value) && !/^'(?:[^']|'')*'$/.test(value)) || (/^\[/.test(value) && (value.match(/\[/g) || []).length !== (value.match(/\]/g) || []).length) || (/^\[/.test(value) && /\]\s*\S/.test(value.replace(/\][^\]]*$/, ']'))) || (/^\{/.test(value) && (value.match(/\{/g) || []).length !== (value.match(/\}/g) || []).length)) return { bad: `the value of ${key}: "${value.slice(0, 20)}"` };
     stack.push({ indent: n, name: key, opener: value === '' });
     if (/^[|>][-+0-9]*$/.test(value)) {   // a block scalar: its lines, in order and as written, are one value
       const body = [];
@@ -2246,7 +2248,7 @@ const ASSERTS_RE_BASE = String.raw`expect ?\(|\bassert|\bAssert\.[A-Z]|\bt\.(is|
 // are dropped by that file's ending. Until this, 0.8.22's new patterns were read everywhere, and ordinary commits were
 // sent back: an RxJS `skip(1),` was a skipped test, a constant named DISABLED_X and SQL's CHECK( were C++'s, a Python
 // function named add_test( was CMake's (the regressions read of 2026-12-02). CMakeLists.txt ends in .txt, which is
-// not a code ending: the scoped patterns of the other languages are dropped there, and an unscoped one can still match.
+// not a code ending the drop knows: every pattern, scoped or not, can match there (the second read of 0.8.26).
 const C_FAMILY = ['c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx'];
 const scoped = (list) => ({
   re: list.map(([re]) => re).join('|'),
@@ -2778,7 +2780,7 @@ function renderMarkdown(r, o = {}) {
     // comment-only, on a run that would have failed the job: a send-back is called one; a check that measured nothing is not
     `### ${would && r.verdict !== 'inconclusive' ? '✋' : MD_ICON[r.verdict] || '❌'} Sawbuck${would ? `, comment only: ${r.verdict === 'inconclusive' ? MD_HEADLINE.inconclusive : 'this would have been sent back'}` : `: ${MD_HEADLINE[r.verdict] || r.verdict}`}`,
     ...(would ? ['This check only comments here. It never fails the job.'] : []),
-    ...(r.mandates ? [[...r.mandates.map((md) => `> ⛔ **Protected path touched:** \`${md.name}\`${md.reason ? ': ' + md.reason : ''} (touched \`${md.files.join('`, `')}\`)${md.removed ? ' (deleted in this same change; it stays in force for the change that removes it)' : md.edited ? ' (edited in this same change; the version before the change stays in force for the change that edits it)' : ''}` + (md.why || []).map((w) => `\n>   - not a known-safe edit: ${w}`).join('')), ...mdPathWayOut(r)].join('\n')] : []),
+    ...(r.mandates ? [[...r.mandates.map((md) => `> ⛔ **Protected path touched:** \`${md.name}\`${md.reason ? ': ' + md.reason : ''} (touched \`${md.files.join('`, `')}\`)${md.removed ? ' (deleted in this same change; it stays in force for the change that removes it)' : md.edited ? ' (edited in this same change; the version before the change stays in force for the change that edits it)' : ''}` + (md.why || []).map((w) => `\n>   - not a known-safe edit: \`${String(w).replace(/`/g, "'").replace(/[\r\n]+/g, ' ')}\``).join('')), ...mdPathWayOut(r)].join('\n')] : []),
     ...(r.explained ? [[...r.explained.map((x) => `> ${x.noted ? 'ℹ️ **Note:**' : '✋ **Needs a look:**'} ${x.what}${x.items ? ': `' + x.items.join('`, `') + '`' : ''}`), ...mdWayOut(r)].join('\n')] : []),
     ...(inView ? [[said, ...gamedWayOut].join('\n')] : []),
     ...(r.gate && r.gate.weakened ? [`> 🚩 **Gate weakened:** ${r.gate.weakened.map((w) => `\`${w.name}\` ${w.change === 'guard-removed' ? 'removed' : w.change === 'guard-edited' ? 'edited' : w.change === 'measurement-edited' ? 'measured another way (setup, env or linked dirs)' : 'disabled'} (would have ${wouldHave(w.status)} at head)`).join('; ')}. The pass was bought by changing the gate, not by earning it.`] : []),
