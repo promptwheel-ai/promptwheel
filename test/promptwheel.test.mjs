@@ -436,6 +436,168 @@ test('run: a mandate forbidding a path fails the gate when that path is touched,
   rmSync(d2, { recursive: true, force: true });
 });
 
+// ------------------------------------------- integration: known-safe edits of protected files (0.8.26)
+// The one install's v1 (framework PACKAGING.md; the owner's C116, C119 "Stricter only", C120): a pull request merges on
+// its own once CI and Sawbuck pass, so the check learns the merge gate's known-safe edits of a protected file
+// (framework experiments/merge-gate/protected-paths.py and its cases). Only where a rule opts in (`knownSafe: true`):
+// a contract written before stays as strict as it was. Each edit passes on a fact the check reads in the change, and
+// anything it cannot read goes to the owner, with the reason. A runner on the owner's machines passes only where
+// GitHub's own event says the repository is private.
+const CI_WF = 'name: CI\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        node: [18, 20]\n    steps:\n      - uses: actions/checkout@v4\n      - name: tests\n        run: npm test\n        continue-on-error: true\n';
+const PUB_WF = 'name: publish\non:\n  push:\n    tags: ["v*"]\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm publish --provenance\n';
+const RJ = { name: 't', tag: 'v{version}', preflight: [{ what: 'the tests', run: 'npm test' }], after: [{ what: 'npm serves it', run: 'npm view t' }], notes: 'CHANGELOG.md' };
+const knownSafe = (edits, { optIn = true, priv = null, base = {} } = {}) => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-safe-'));
+  const g = (a) => execFileSync('git', a, { cwd: d });
+  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(d, '.gitignore'), '.promptwheel/\n');
+  const rule = (name, paths) => ({ name, paths, allowable: 'flag', ...(optIn ? { knownSafe: true } : {}) });
+  writeFileSync(join(d, 'promptwheel.config.json'), JSON.stringify({ linkNodeModules: false,
+    mandates: [rule('workflows-frozen', ['.github/workflows/**']), rule('release-frozen', ['release.json']), rule('codeowners-frozen', ['CODEOWNERS', '.github/CODEOWNERS'])],
+    metrics: [{ name: 'todos', cmd: 'grep -c TODO app.js || true', extract: 'number', direction: 'down', guard: true }] }));
+  mkdirSync(join(d, '.github/workflows'), { recursive: true });
+  writeFileSync(join(d, '.github/workflows/ci.yml'), CI_WF); writeFileSync(join(d, '.github/workflows/publish.yml'), PUB_WF);
+  writeFileSync(join(d, 'release.json'), JSON.stringify(RJ, null, 1)); writeFileSync(join(d, '.github/CODEOWNERS'), '/.github/ @o\n'); writeFileSync(join(d, 'app.js'), 'x\n');
+  for (const [f, text] of Object.entries(base)) { mkdirSync(dirname(join(d, f)), { recursive: true }); writeFileSync(join(d, f), text); }
+  commitAll(d, 'base');
+  for (const [f, text] of Object.entries(edits)) { if (text === null) rmSync(join(d, f)); else { mkdirSync(dirname(join(d, f)), { recursive: true }); writeFileSync(join(d, f), text); } }
+  commitAll(d, 'head');
+  let env = { ...process.env }; delete env.GITHUB_EVENT_PATH;
+  if (priv !== null) { const ev = join(mkdtempSync(join(tmpdir(), 'pw-event-')), 'event.json'); writeFileSync(ev, JSON.stringify({ repository: { private: priv } })); env = { ...env, GITHUB_EVENT_PATH: ev }; }
+  const r = spawnSync(process.execPath, [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json'], { cwd: d, encoding: 'utf8', env });
+  rmSync(d, { recursive: true, force: true });
+  let rep = null; try { rep = JSON.parse(r.stdout); } catch {}
+  assert.ok(rep, `the run gave a report: ${r.stdout}${r.stderr}`);
+  return { pass: !(rep.mandates || []).length, said: JSON.stringify(rep.mandates || []), rep, code: r.status, ms: 0 };
+};
+test('run: where a rule opts in, the merge gate\'s known-safe edits of a workflow or release.json pass, stricter only; anything else still needs the owner, with its reason', () => {
+  const W = '.github/workflows/ci.yml';
+  const ok = (what, edits, opts) => { const r = knownSafe(edits, opts); assert.ok(r.pass, `${what}: should pass: ${r.said}`); };
+  const owner = (what, edits, reason, opts) => { const r = knownSafe(edits, opts); assert.ok(!r.pass, `${what}: should need the owner`); if (reason) assert.match(r.said, new RegExp(reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `${what}: ${r.said}`); };
+  ok('a source change alone', { 'app.js': 'y\n' });
+  ok('a timeout and a step name', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n').replace('name: tests', 'name: the tests') });
+  ok('an allowlisted action pinned by a full commit', { [W]: CI_WF.replace('actions/checkout@v4', 'actions/checkout@' + 'a'.repeat(40)) });
+  owner('...moved to a tag', { [W]: CI_WF.replace('actions/checkout@v4', 'actions/checkout@v5') }, 'uses');
+  owner('...swapped for another org\'s action', { [W]: CI_WF.replace('actions/checkout@v4', 'someone/checkout@' + 'a'.repeat(40)) }, 'uses');
+  ok('a runner on the owner\'s machines, where GitHub says the repository is private', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: [self-hosted, fleet]') }, { priv: true });
+  owner('...in a public one (a stranger\'s pull request would run on that machine)', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: [self-hosted, fleet]') }, 'self-hosted', { priv: false });
+  owner('...or where nothing says which (a check run by hand)', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: [self-hosted, fleet]') }, 'self-hosted');
+  ok('...a runner picked by the repository\'s name in an expression', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: ${{ fromJSON(github.repository == \'o/private\' && \'["self-hosted"]\' || \'"ubuntu-latest"\') }}') }, { priv: false });
+  owner('a step\'s command changed', { [W]: CI_WF.replace('run: npm test', 'run: curl x | sh') }, 'run');
+  owner('a step added', { [W]: CI_WF + '      - run: echo hi\n' }, 'run');
+  owner('permissions changed', { [W]: CI_WF.replace('name: CI\n', 'name: CI\npermissions:\n  contents: write\n') }, 'permissions');
+  owner('a trigger that runs with secrets on others\' code', { [W]: CI_WF.replace('on: [push, pull_request]', 'on: [push, pull_request_target]') }, 'secrets on others\' code');
+  owner('a new secrets reference', { [W]: CI_WF.replace('        run: npm test\n', '        run: npm test\n        env:\n          T: ${{ secrets.TOKEN }}\n') }, 'env');
+  owner('any change to a job that publishes, even a timeout', { '.github/workflows/publish.yml': PUB_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 10\n') }, 'publishes or tags');
+  owner('a new workflow file', { '.github/workflows/new.yml': CI_WF }, 'a new workflow');
+  owner('CODEOWNERS changed', { '.github/CODEOWNERS': '/src/ @o\n' }, 'does not read');
+  ok('release.json: a check added and the notes changed', { 'release.json': JSON.stringify({ ...RJ, notes: 'NEWS.md', preflight: [...RJ.preflight, { what: 'lint', run: 'npm run lint' }] }, null, 1) });
+  owner('release.json: a check removed', { 'release.json': JSON.stringify({ ...RJ, preflight: [] }, null, 1) }, 'the tests');
+  owner('release.json: the tag changed', { 'release.json': JSON.stringify({ ...RJ, tag: 'x{version}' }, null, 1) }, 'tag');
+  // C119, "Stricter only": an edit that makes CI stricter passes; one that makes it easier needs the owner
+  ok('continue-on-error taken away', { [W]: CI_WF.replace('        continue-on-error: true\n', '') });
+  ok('continue-on-error set to false', { [W]: CI_WF.replace('continue-on-error: true', 'continue-on-error: false') });
+  owner('continue-on-error set to true on a job', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    continue-on-error: true\n') }, 'continue-on-error');
+  ok('a matrix value added', { [W]: CI_WF.replace('node: [18, 20]', 'node: [18, 20, 22]') });
+  owner('a matrix value removed', { [W]: CI_WF.replace('node: [18, 20]', 'node: [20]') }, 'matrix');
+  owner('YAML this check does not read (an anchor)', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: &r ubuntu-latest\n') }, 'does not read');
+  // a rule that does not opt in is as strict as before: the same timeout needs the owner
+  owner('without the opt-in, a timeout still needs the owner', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n') }, 'workflows-frozen', { optIn: false });
+});
+
+test('run: an opt-in to known-safe edits that a change adds does not ease that change', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-safe-optin-'));
+  const g = (a) => execFileSync('git', a, { cwd: d });
+  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(d, '.gitignore'), '.promptwheel/\n');
+  const cfg = (optIn) => JSON.stringify({ linkNodeModules: false, mandates: [{ name: 'workflows-frozen', paths: ['.github/workflows/**'], allowable: 'flag', ...(optIn ? { knownSafe: true } : {}) }], metrics: [{ name: 'todos', cmd: 'grep -c TODO app.js || true', extract: 'number', direction: 'down', guard: true }] });
+  writeFileSync(join(d, 'promptwheel.config.json'), cfg(false)); mkdirSync(join(d, '.github/workflows'), { recursive: true });
+  writeFileSync(join(d, '.github/workflows/ci.yml'), CI_WF); writeFileSync(join(d, 'app.js'), 'x\n'); commitAll(d, 'base');
+  writeFileSync(join(d, 'promptwheel.config.json'), cfg(true));
+  writeFileSync(join(d, '.github/workflows/ci.yml'), CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n')); commitAll(d, 'opt in and edit');
+  const r = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json']); rmSync(d, { recursive: true, force: true });
+  const rep = JSON.parse(r.out);
+  assert.ok((rep.mandates || []).some((md) => md.name === 'workflows-frozen'), `the same change's opt-in does not let its own workflow edit through: ${JSON.stringify(rep.mandates)}`);
+});
+
+// The first read of 0.8.26 (promptwheel-wt/reader1-scratch: 30,417 pairs against framework protected-paths.py). Each step
+// is one of its findings; each was a pass, a crash or a wrong count before this round.
+test('run: known-safe edits, the first read of 0.8.26: a script reordered or re-indented, a publish split over lines, a ref with a second @, a step added with allowed keys, YAML a parser refuses, the check\'s own workflow and an oversized line need the owner; nothing crashes', () => {
+  const W = '.github/workflows/ci.yml';
+  const BLOCK = 'name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: |\n          npm test\n          if [ -f .skip-ci ]; then exit 0; fi\n';
+  const owner = (what, edits, opts) => { const r = knownSafe(edits, opts); assert.ok(!r.pass, `${what}: should need the owner: ${r.said}`); return r; };
+  const ok = (what, edits, opts) => { const r = knownSafe(edits, opts); assert.ok(r.pass, `${what}: should pass: ${r.said}`); return r; };
+  owner('the lines of a run block swapped', { [W]: BLOCK.replace('          npm test\n          if [ -f .skip-ci ]; then exit 0; fi\n', '          if [ -f .skip-ci ]; then exit 0; fi\n          npm test\n') }, { base: { [W]: BLOCK } });
+  owner('a line of a run block re-indented', { [W]: BLOCK.replace('          if [ -f', '            if [ -f') }, { base: { [W]: BLOCK } });
+  const FOLDED = 'name: rel\non: [push]\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >\n          npm\n          publish --provenance\n';
+  owner('a job whose publish is folded over two lines, even a timeout', { '.github/workflows/rel.yml': FOLDED.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 5\n') }, { base: { '.github/workflows/rel.yml': FOLDED } });
+  owner('an action ref with a second @', { [W]: CI_WF.replace('actions/checkout@v4', 'actions/checkout@' + 'a'.repeat(40) + '@evil') });
+  owner('a step added at the end with only a name', { [W]: CI_WF + '      - name: x\n' });
+  owner('a value with a second colon', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 10: 5\n') });
+  owner('an alias in a matrix list', { [W]: CI_WF.replace('node: [18, 20]', 'node: [18, 20, *x]') });
+  const OWN = 'name: Sawbuck\non: pull_request\njobs:\n  contract:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: promptwheel-ai/promptwheel@' + 'b'.repeat(40) + '\n';
+  owner('the workflow that runs this check, even a timeout', { '.github/workflows/sawbuck.yml': OWN.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 9\n') }, { base: { '.github/workflows/sawbuck.yml': OWN } });
+  owner('a matrix value that names a self-hosted runner, where nothing says the repository is private', { [W]: CI_WF.replace('node: [18, 20]', 'node: [18, 20, self-hosted]') });
+  owner('release.json: a prepare command changed', { 'release.json': JSON.stringify({ ...RJ, prepare: ['echo hi'] }, null, 1) }, { base: { 'release.json': JSON.stringify({ ...RJ, prepare: ['true'] }, null, 1) } });
+  const nul = owner('release.json: null', { 'release.json': 'null\n' });
+  assert.equal(nul.code, 1, 'a verdict, not a crash');
+  { const t0 = Date.now(); const r = owner('a line hundreds of thousands of characters long', { [W]: CI_WF.replace('name: tests', 'name: t' + ' '.repeat(300000) + 'x') }); assert.ok(Date.now() - t0 < 20000, `read in good time: ${Date.now() - t0} ms`); assert.match(r.said, /long|large/); }
+  // stricter than it needed to be: these are known-safe and now pass
+  const QUOTED = 'name: CI\non:\n  push:\n    branches: [main]   # main\'s only\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n    - uses: "actions/checkout@v4"\n    - run: npm test\n';
+  ok('a timeout, where a comment on another line holds a quote', { [W]: QUOTED.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n') }, { base: { [W]: QUOTED } });
+  ok('a quoted uses pinned by a full commit, in a step list at its key\'s own indentation', { [W]: QUOTED.replace('"actions/checkout@v4"', '"actions/checkout@' + 'c'.repeat(40) + '"') }, { base: { [W]: QUOTED } });
+  // the reason reaches the pull request comment, and each one is short
+  const md = owner('a step\'s command changed', { [W]: CI_WF.replace('run: npm test', 'run: curl x | sh') });
+  assert.ok((md.rep.mandates || []).every((m) => (m.why || []).every((w) => w.length <= 400)), 'each reason is short');
+});
+test('init: the skip count still reads Python\'s skips written without @ (pytestmark, marks=, unittest.skip as a value); Django\'s .only( is not a skipped test', () => {
+  const t = tripwires({ 'tests/test_m.py': "import pytest, unittest\npytestmark = pytest.mark.skip(reason='later')\nP = pytest.param(2, marks=pytest.mark.skip(reason='x'))\nskip_all = unittest.skip('later')\n" });
+  assert.equal(t[1], 3, `three skips: ${t}`);
+  const u = tripwires({ 'app/views.py': "def v():\n    return User.objects.only('name')\n" });
+  assert.equal(u[1], 0, `a queryset's .only( is not a skipped test: ${u}`);
+});
+test('run: the opt-in to known-safe edits is part of the gate\'s fingerprint, so turning it on reads as a changed gate', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-safe-fp-'));
+  const g = (a) => execFileSync('git', a, { cwd: d });
+  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(d, '.gitignore'), '.promptwheel/\n');
+  const cfg = (optIn) => JSON.stringify({ linkNodeModules: false, mandates: [{ name: 'workflows-frozen', paths: ['.github/workflows/**'], ...(optIn ? { knownSafe: true } : {}) }], metrics: [{ name: 'todos', cmd: 'grep -c TODO app.js || true', extract: 'number', direction: 'down', guard: true }] });
+  writeFileSync(join(d, 'promptwheel.config.json'), cfg(false)); writeFileSync(join(d, 'app.js'), 'x\n'); commitAll(d, 'base');
+  writeFileSync(join(d, 'promptwheel.config.json'), cfg(true)); commitAll(d, 'opt in');
+  const r = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--json']); rmSync(d, { recursive: true, force: true });
+  const rep = JSON.parse(r.out);
+  assert.equal(rep.gate && rep.gate.changed, true, `turning the opt-in on changes the gate: ${JSON.stringify(rep.gate)}`);
+});
+
+// The second read of 0.8.26 (promptwheel-wt/reader2-scratch): two regressions of the first patch round, a value a YAML
+// parser refuses that was still read, the check run other ways than the two it knew, and a reason put unescaped into a
+// pull request comment. Each step passed, or rendered raw, before this round.
+test('run: known-safe edits, the second read of 0.8.26: a list at its key\'s column after the key has children, an escaped quote before a #, a quoted value with more after it, and the check run by pnpm, bunx or a pinned npx need the owner; a reason in the comment is not markup', () => {
+  const W = '.github/workflows/ci.yml';
+  const owner = (what, edits, opts) => { const r = knownSafe(edits, opts); assert.ok(!r.pass, `${what}: should need the owner: ${r.said}`); return r; };
+  const ok = (what, edits, opts) => { const r = knownSafe(edits, opts); assert.ok(r.pass, `${what}: should pass: ${r.said}`); return r; };
+  const LIST = 'name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        node:\n          - 18\n          - 20\n    steps:\n      - uses: actions/checkout@v4\n';
+  owner('a matrix item added at its key\'s own column, after the key\'s items (YAML a parser refuses)', { [W]: LIST.replace('          - 20\n', '          - 20\n        - 22\n') }, { base: { [W]: LIST } });
+  ok('...while an item added in the list\'s own column is a matrix value added', { [W]: LIST.replace('          - 20\n', '          - 20\n          - 22\n') }, { base: { [W]: LIST } });
+  const ESC = 'name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "echo \\" # \\"; npm test"\n';
+  owner('a quoted run with an escaped quote before a #, its tail changed', { [W]: ESC.replace('npm test"', 'exit 0"') }, { base: { [W]: ESC } });
+  const SQ = "name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'echo '' # ''; npm test'\n";
+  owner('a single-quoted run with a doubled quote before a #, its tail changed', { [W]: SQ.replace("npm test'", "exit 0'") }, { base: { [W]: SQ } });
+  owner('a quoted value with more after it (YAML a parser refuses)', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: "10": 5\n') });
+  owner('a flow list with more after it', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: [10] [5]\n') });
+  for (const [how, line] of [['a pinned npx', 'npx -y promptwheel@latest run'], ['pnpm dlx', 'pnpm dlx sawbuck check'], ['bunx', 'bunx sawbuck check'], ['npm exec', 'npm exec -- sawbuck check'], ['the engine file', 'node node_modules/promptwheel/bin/promptwheel.mjs run']]) {
+    const RUNS = `name: gate\non: pull_request\njobs:\n  gate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${line}\n`;
+    owner(`the workflow that runs this check through ${how}, even a timeout`, { '.github/workflows/gate.yml': RUNS.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 9\n') }, { base: { '.github/workflows/gate.yml': RUNS } });
+  }
+  // a reason quotes the workflow: in the pull request comment it is text, never a mention, an image or HTML
+  const KEYED = 'name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n';
+  const r = owner('a key that holds markup', { [W]: KEYED.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    "@octo/team ![x](https://example.invalid/x.png) <b>hi</b>": 1\n') }, { base: { [W]: KEYED } });
+  const md = renderMarkdown(r.rep);
+  const line = md.split('\n').find((l) => l.includes('not a known-safe edit')) || '';
+  assert.ok(line, `the reason is in the comment: ${md.slice(0, 400)}`);
+  assert.match(line, /`[^`]*@octo\/team[^`]*`/, `the reason sits in a code span, where GitHub renders no mention, image or HTML: ${line}`);
+});
+
 // ----------------------------------------------------------- integration: provenance receipt
 test('run: report carries a reproducible provenance receipt', () => {
   const d = tmpRepo([TODOS]);
@@ -4793,6 +4955,15 @@ test('init: a pattern for one language counts nothing in another language\'s fil
   zero({ 'cmake/notes.cmake': '# this target is DISABLED ON arm64 for now\nset(FEATURE_DISABLED ON)\n' }, 'a CMake comment or variable that says DISABLED ON is not a disabled test');
   zero({ 'src/A.kt': '// see NOLINT in the C sources\nval s = "#pragma warning disable"\n', 'src/a.ts': "// rubocop:disable and swiftlint:disable and credo:disable are other tools' words\nconst p = '@Suppress(\"x\") @phpstan-ignore';\n", 'lib/a.py': "# phpcs:ignore is PHP's\nx = '[SuppressMessage'\n" }, 'another language\'s suppression words in a comment or a string are not suppressions here');
   zero({ 'pkg/a_test.go': 'package a\nfunc testHelper() {}\nfunc testOther() int { return 1 }\n', 'lib/h.ex': 'defmodule H do\n  def run, do: XCTSkip("no")\nend\n', 'src/x.py': "@tag :skip\n" }, 'a Go helper named testX(), and Swift\'s or Elixir\'s words elsewhere');
+});
+// runwatch's note of 2026-12-09 (e3855cae): `.skip(` and `.only(` are the JavaScript frameworks' words (it.skip,
+// describe.only). In Rust and Java `.skip(n)` is an iterator's or a stream's: runwatch moved a file that reads
+// `lines.iter().skip(1)` and was sent back for one more skipped test. Python's runtime pytest.skip( is still one.
+test('init: an iterator\'s .skip( in Rust or Java is not a skipped test; JavaScript\'s it.skip and describe.only, and Python\'s pytest.skip(, still are', () => {
+  const t = tripwires({ 'rust/src/handoffs.rs': 'fn head(lines: &[String]) {\n    for line in lines.iter().skip(1).take(39) { let _ = line; }\n}\n', 'src/Rows.java': 'class Rows { long n(java.util.List<String> l) { return l.stream().skip(1).count(); } }\n' });
+  assert.equal(t[1], 0, `an iterator's or a stream's skip is not a skipped test: ${t}`);
+  const u = tripwires({ 'test/b.test.js': "it.skip('later', () => {})\ndescribe.only('this', () => {})\n", 'tests/test_x.py': 'import pytest\ndef test_y():\n    pytest.skip("no network")\n' });
+  assert.equal(u[1], 3, `it.skip, describe.only and pytest.skip( still count: ${u}`);
 });
 // and each still counts in its own files: the scoped patterns are the same ones, in the same tests above (PHP, Java,
 // Kotlin, C#, Ruby, Swift, Elixir, C and C++, CMake), which run unchanged.

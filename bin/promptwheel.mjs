@@ -619,6 +619,174 @@ function evaluatorMatcher(cfg) {
   return (p) => res.some((re) => re.test(p));
 }
 
+// KNOWN-SAFE EDITS OF A PROTECTED FILE (0.8.26; the one install's v1, the owner's C116, C119 "Stricter only", C120). A
+// rule that opts in (`knownSafe: true`, in the base's contract too: an opt-in a change adds does not ease that change)
+// lets through the merge gate's known-safe edits of a workflow or a release.json (framework
+// experiments/merge-gate/protected-paths.py), each on a fact read in the change; everything else needs the owner, with
+// the reason. A workflow is read line by line, by indentation, with no YAML parser (the engine has no dependencies):
+// what this reader cannot place goes to the owner. The first read of 0.8.26 (30,417 pairs against the reference) shaped
+// it: a block scalar is one value, in order and as written; a list item is an entry of its own, so a step added is seen;
+// a value a YAML parser would refuse is not read; the workflow that runs this check is the owner's; a file over 256 KB
+// or a line over 4,000 characters is not read (the regular expressions stay linear in what they are given).
+const SAFE_ORGS = new Set(['actions', 'github', 'shivammathur', 'softprops', 'pypa', 'docker', 'dorny']);
+const PUBLISH_WORDS = /npm (stage )?publish|twine upload|pypi-publish|gh release|git tag|action-gh-release|vsce publish|cargo publish/i;
+const publishes = (text) => { const t = String(text).replace(/\s+/g, ' '); if (PUBLISH_WORDS.test(t)) return true; const i = t.search(/git push/i); return i >= 0 && /tag/i.test(t.slice(i)); };
+const RUNS_THIS_CHECK = /promptwheel-ai\/promptwheel|sawbuck-ai\/sawbuck|\b(sawbuck|promptwheel)(@\S*)?\s+(run|check|contract)\b|\b(promptwheel|sawbuck)\.mjs\b|\bnpx\b[^\n]*\bsawbuck\b/;
+const KEY_LINE = /^([A-Za-z0-9_.\/-]+|"[^"]*"|'[^']*'):(?:[ ]+(.*))?$/;
+const MAX_LINE = 4000, MAX_FILE = 256 * 1024;
+// the text before a comment: a # after a space, outside quotes
+function beforeComment(c) {
+  let q = '';
+  for (let i = 0; i < c.length; i++) {
+    const ch = c[i];
+    if (q) { if (q === '"' && ch === '\\') { i++; continue; } if (q === "'" && ch === "'" && c[i + 1] === "'") { i++; continue; } if (ch === q) q = ''; continue; }
+    if (ch === '"' || ch === "'") { if (i === 0 || /[\s:\[,{-]/.test(c[i - 1])) q = ch; continue; }
+    if (ch === '#' && i > 0 && /\s/.test(c[i - 1])) return c.slice(0, i).replace(/\s+$/, '');
+  }
+  return c;
+}
+const unquote = (v) => String(v).replace(/^"([^"]*)"$|^'([^']*)'$/, (m, a, b) => (a !== undefined ? a : b));
+function workflowEntries(text) {
+  const out = [], stack = [];
+  const lines = String(text).split('\n');
+  const pathOf = () => stack.map((f) => f.name).join('.').replace(/\.\[/g, '[');
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].replace(/\r$/, '');
+    if (raw.length > MAX_LINE) return { bad: `a line over ${MAX_LINE} characters` };
+    const lead = raw.match(/^[ \t]*/)[0];
+    let c = raw.trim();
+    if (!c || c.startsWith('#')) continue;
+    if (lead.includes('\t')) return { bad: 'a tab in its indentation' };
+    if (c === '---' || c === '...' || c.startsWith('? ') || /^<<\s*:/.test(c)) return { bad: `"${c.slice(0, 20)}"` };
+    c = beforeComment(c);
+    let n = lead.length;
+    const item = c === '-' || c.startsWith('- ');
+    // a list may sit at its key's own indentation (`steps:` then `- run:` in the same column): that key stays open
+    while (stack.length) { const top = stack[stack.length - 1]; if (top.indent > n || (top.indent === n && !(item && top.opener))) stack.pop(); else break; }
+    if (stack.length && stack[stack.length - 1].indent < n) stack[stack.length - 1].opener = false;   // it has a deeper child now (the second read)
+    if (item) {
+      const parent = stack[stack.length - 1];
+      if (!parent) return { bad: 'a list at the top level' };
+      parent.items = (parent.items === undefined ? -1 : parent.items) + 1;
+      const rest = c.slice(1).replace(/^ +/, '');
+      if (rest && !KEY_LINE.test(rest)) {   // a scalar in a list (a matrix's values, a runner's labels)
+        if (/^[&*!{[|>]/.test(rest) || /:\s/.test(unquote(rest)) && !/^["']/.test(rest)) return { bad: `"${rest.slice(0, 20)}"` };
+        out.push({ path: `${pathOf()}[]`, key: '[]', value: unquote(rest), text: `- ${rest}` });
+        continue;
+      }
+      stack.push({ indent: n, name: `[${parent.items}]` });
+      out.push({ path: pathOf(), key: '-', value: '', text: '-' });   // the item itself: one added is seen, whatever it holds
+      if (!rest) continue;
+      n += c.length - rest.length; c = rest;
+    }
+    const kv = c.match(KEY_LINE);
+    if (!kv) return { bad: `a line it cannot place: "${c.slice(0, 40)}"` };
+    const key = unquote(kv[1]), value = (kv[2] || '').trim();
+    if (/^[&*!]/.test(value) || (/^\{/.test(value) && !/\}$/.test(value)) || (/^\[/.test(value) && !/\]$/.test(value))) return { bad: `the value of ${key}: "${value.slice(0, 20)}"` };
+    if (/^\[.*\]$/.test(value) && value.slice(1, -1).split(',').some((v) => /^\s*[&*!]/.test(v) || /:\s/.test(v))) return { bad: `the list in ${key}: "${value.slice(0, 20)}"` };
+    if (!/^["'[{]/.test(value) && /:\s/.test(value)) return { bad: `the value of ${key}: "${value.slice(0, 20)}"` };
+    if ((/^"/.test(value) && !/^"(?:[^"\\]|\\.)*"$/.test(value)) || (/^'/.test(value) && !/^'(?:[^']|'')*'$/.test(value)) || (/^\[/.test(value) && (value.match(/\[/g) || []).length !== (value.match(/\]/g) || []).length) || (/^\[/.test(value) && /\]\s*\S/.test(value.replace(/\][^\]]*$/, ']'))) || (/^\{/.test(value) && (value.match(/\{/g) || []).length !== (value.match(/\}/g) || []).length)) return { bad: `the value of ${key}: "${value.slice(0, 20)}"` };
+    stack.push({ indent: n, name: key, opener: value === '' });
+    if (/^[|>][-+0-9]*$/.test(value)) {   // a block scalar: its lines, in order and as written, are one value
+      const body = [];
+      while (i + 1 < lines.length && (!lines[i + 1].trim() || lines[i + 1].match(/^ */)[0].length > n)) {
+        i++; if (lines[i].length > MAX_LINE) return { bad: `a line over ${MAX_LINE} characters` };
+        body.push(lines[i].replace(/\r$/, ''));
+      }
+      while (body.length && !body[body.length - 1].trim()) body.pop();
+      const whole = `${value}\n${body.join('\n')}`;
+      out.push({ path: pathOf(), key, value: whole, text: `${key}: ${whole}` });
+      continue;
+    }
+    out.push({ path: pathOf(), key, value, text: `${key}: ${value}` });
+  }
+  return { entries: out };
+}
+const usesOk = (a, b) => {
+  const at = (v) => { const s = unquote(v), k = s.indexOf('@'); return k < 0 ? [s, ''] : [s.slice(0, k), s.slice(k + 1)]; };
+  const [x, xr] = at(a), [y, yr] = at(b);
+  return !!xr && x === y && SAFE_ORGS.has(x.split('/')[0]) && /^[0-9a-f]{40}$/.test(yr);
+};
+const flowList = (v) => String(v).replace(/^\[|\]$/g, '').split(',').map((s) => unquote(s.trim())).filter(Boolean);
+function workflowSafe(file, oldText, newText) {
+  if (RUNS_THIS_CHECK.test(oldText) || RUNS_THIS_CHECK.test(newText)) return `${file}: the workflow that runs this check, which only its owner changes`;
+  const a = workflowEntries(oldText), b = workflowEntries(newText);
+  if (a.bad || b.bad) return `${file}: YAML this check does not read (${a.bad || b.bad})`;
+  const keyOf = (e) => `${e.path}\t${e.text}`;
+  const minus = (from, take) => { const left = new Map(); for (const e of take) left.set(keyOf(e), (left.get(keyOf(e)) || 0) + 1); return from.filter((e) => { const k = keyOf(e); if ((left.get(k) || 0) > 0) { left.set(k, left.get(k) - 1); return false; } return true; }); };
+  const gone = minus(a.entries, b.entries), came = minus(b.entries, a.entries);
+  if (!gone.length && !came.length) return '';
+  const why = [];
+  const jobOf = (p) => (p.match(/^jobs\.([^.[]+)/) || [])[1];
+  const touched = new Set([...gone, ...came].map((e) => jobOf(e.path)).filter(Boolean));
+  const publishing = new Set([...touched].filter((job) => [a.entries, b.entries].some((list) => publishes(list.filter((e) => jobOf(e.path) === job).map((e) => e.text).join('\n')))));
+  for (const job of publishing) why.push(`job ${job} publishes or tags, and it changed`);
+  let priv = false; try { priv = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).repository.private === true; } catch { /* nothing says it is private */ }
+  const matrix = new Map(), uses = new Map(), said = new Set();
+  for (const [side, list] of [['gone', gone], ['came', came]]) for (const e of list) {
+    const p = e.path, add = side === 'came';
+    if (publishing.has(jobOf(p))) continue;
+    if (/^on(\.|\[|$)/.test(p)) { why.push(add && /pull_request_target|workflow_run/.test(e.text) ? 'a trigger that runs with secrets on others\' code' : 'its triggers changed'); continue; }
+    if (add && /secrets\./.test(e.text)) { why.push(`${p}: a new secrets reference`); continue; }
+    if (/^(jobs\.[^.]+(\.steps\[\d+\])?\.)?name$/.test(p)) continue;
+    if (/^jobs\.[^.]+(\.steps\[\d+\])?\.timeout-minutes$/.test(p)) continue;
+    if (/^(jobs\.[^.]+\.)?concurrency(\.|$)/.test(p)) continue;
+    if (/^jobs\.[^.]+\.runs-on(\[\])?$/.test(p)) {
+      if (add && /self-hosted/.test(e.text) && !/github\.repository/.test(e.text) && !priv) why.push(`${p}: a self-hosted runner in a repository GitHub does not say is private (a stranger's pull request would run on that machine)`);
+      continue;
+    }
+    if (/^jobs\.[^.]+(\.steps\[\d+\])?\.continue-on-error$/.test(p)) { if (add && e.value !== 'false') why.push(`${p}: continue-on-error set to ${e.value.slice(0, 40)} (only stricter is known-safe)`); continue; }
+    const mx = p.match(/^(jobs\.[^.]+\.strategy\.matrix\.[^.[]+)(\[\])?$/);
+    if (mx && !/\.(include|exclude)$/.test(mx[1])) { const m = matrix.get(mx[1]) || { gone: [], came: [] }; m[side].push(...(mx[2] ? [e.value] : flowList(e.value))); matrix.set(mx[1], m); continue; }
+    if (/^jobs\.[^.]+\.steps\[\d+\]\.uses$/.test(p)) { const u = uses.get(p) || {}; u[side] = e.value; uses.set(p, u); continue; }
+    if (!said.has(p)) { said.add(p); why.push(`${p} changed`); }
+  }
+  for (const [k, m] of matrix) {
+    const kept = new Set(m.came), was = new Set(m.gone);
+    const lost = m.gone.filter((v) => !kept.has(v));
+    if (lost.length) why.push(`${k}: a matrix value removed (${lost.join(', ').slice(0, 80)}; only stricter is known-safe)`);
+    if (!priv && m.came.some((v) => !was.has(v) && /self-hosted/.test(v))) why.push(`${k}: a matrix value that names a self-hosted runner, in a repository GitHub does not say is private`);
+  }
+  for (const [p, u] of uses) if (!(u.gone && u.came && usesOk(u.gone, u.came))) why.push(`${p}: uses changed (known-safe only as the same action, from an allowlisted org, pinned by a full commit)`);
+  return why.length ? `${file}: ${[...new Set(why)].join('; ')}` : '';
+}
+const stableJson = (x) => JSON.stringify(x, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((y) => [y, v[y]])) : v));
+function releaseJsonSafe(file, oldText, newText) {
+  let a, b; try { a = JSON.parse(oldText); b = JSON.parse(newText); } catch { return `${file}: does not read as JSON`; }
+  const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);
+  if (!isObj(a) || !isObj(b)) return `${file}: not a release.json object`;
+  const why = [];
+  for (const key of ['release', 'after_release', 'again', 'tag', 'remote', 'branch', 'moving_tag', 'github_release', 'version', 'prepare', 'ships', 'way_back']) if (stableJson(a[key]) !== stableJson(b[key])) why.push(`${key} changed`);
+  for (const key of ['preflight', 'after']) {
+    const now = new Set((Array.isArray(b[key]) ? b[key] : []).map(stableJson));
+    const lost = (Array.isArray(a[key]) ? a[key] : []).filter((c) => !now.has(stableJson(c))).map((c) => (c && typeof c.what === 'string' && c.what) || '?');
+    if (lost.length) why.push(`${key} check removed or changed: ${lost.join(', ').slice(0, 160)}`);
+  }
+  return why.length ? `${file}: ${why.join('; ')}` : '';
+}
+function knownSafeEdit(repo, base, head, file) {
+  const said = (() => {
+    try {
+      const size = (ref) => { try { return Number(execFileSync('git', ['-C', repo, 'cat-file', '-s', `${ref}:${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { return -1; } };
+      const sa = size(base), sb = size(head);
+      if (sa > MAX_FILE || sb > MAX_FILE) return `${file}: too large for this check to read (over 256 KB)`;
+      const show = (ref, n) => (n < 0 ? null : execFileSync('git', ['-C', repo, 'show', `${ref}:${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: MAX_FILE * 2 }));
+      const was = show(base, sa), now = show(head, sb);
+      if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file)) {
+        if (was === null) return `${file}: a new workflow`;
+        if (now === null) return `${file}: a workflow removed`;
+        return workflowSafe(file, was, now);
+      }
+      if (/(^|\/)release\.json$/.test(file)) {
+        if (was === null || now === null) return `${file}: added or removed`;
+        return releaseJsonSafe(file, was, now);
+      }
+      return `${file}: a protected file of a kind this check does not read`;
+    } catch (e) { return `${file}: this check could not read the change (${String((e && e.message) || e).slice(0, 80)})`; }
+  })();
+  return said.length > 400 ? `${said.slice(0, 397)}...` : said;
+}
+
 // mandates: named hard rules that compile to a deterministic gate. A protected-path mandate
 // forbids ANY change to its paths (same glob semantics as evaluatorPaths). A hit fails the gate
 // regardless of metrics and rides at the top of the report; mandates inherit through `extends`,
@@ -639,6 +807,7 @@ function checkMandates(repo, base, head, cfg, baseMandates) {
   // a rule this change adds does not apply to the change adding it: the commit that signs a contract adds the
   // very files the contract protects. Deleting or narrowing a rule stays caught, through the base list above.
   const baseNames = new Set((Array.isArray(baseMandates) ? baseMandates : []).map((m) => m && m.name));
+  const baseKnownSafe = new Set((Array.isArray(baseMandates) ? baseMandates : []).filter((m) => m && m.knownSafe === true).map((m) => m.name));
   const mandates = [...headList.filter((m) => m && baseNames.has(m.name)), ...kept];
   if (!mandates.length) return [];
   let changed = [];
@@ -648,8 +817,12 @@ function checkMandates(repo, base, head, cfg, baseMandates) {
     const pats = (Array.isArray(m.paths) ? m.paths : []).filter((s) => typeof s === 'string' && s.trim());
     if (!pats.length) continue;
     const res = pats.map(globToRe);
-    const hit = changed.filter((f) => res.some((re) => re.test(f)));
-    if (hit.length) out.push({ name: String(m.name || 'mandate'), reason: m.reason ? String(m.reason).slice(0, 300) : '', files: hit.slice(0, 20), ...(m.allowable ? { allowable: m.allowable } : {}), ...(m.__removed ? { removed: true } : {}), ...(m.__edited ? { edited: true } : {}) });
+    let hit = changed.filter((f) => res.some((re) => re.test(f))), why = [];
+    if (hit.length && m.knownSafe === true && baseKnownSafe.has(m.name)) {   // 0.8.26: the known-safe edits pass; the rest are said
+      const judged = hit.map((f) => [f, knownSafeEdit(repo, base, head, f)]);
+      hit = judged.filter(([, w]) => w).map(([f]) => f); why = judged.map(([, w]) => w).filter(Boolean);
+    }
+    if (hit.length) out.push({ name: String(m.name || 'mandate'), reason: m.reason ? String(m.reason).slice(0, 300) : '', files: hit.slice(0, 20), ...(why.length ? { why: why.slice(0, 20) } : {}), ...(m.allowable ? { allowable: m.allowable } : {}), ...(m.__removed ? { removed: true } : {}), ...(m.__edited ? { edited: true } : {}) });
   }
   // one entry per name: the head version and the edited base version of a rule merge (files unioned)
   const merged = [];
@@ -657,6 +830,7 @@ function checkMandates(repo, base, head, cfg, baseMandates) {
     const prev = merged.find((x) => x.name === v.name);
     if (!prev) { merged.push(v); continue; }
     prev.files = [...new Set([...prev.files, ...v.files])].slice(0, 20);
+    if (v.why) prev.why = [...new Set([...(prev.why || []), ...v.why])].slice(0, 20);
     if (v.edited) prev.edited = true;
     if (!prev.reason && v.reason) prev.reason = v.reason;
   }
@@ -1009,7 +1183,7 @@ function gateFingerprint(metricsList, scalars) {
     gamingThreshold: scalars.gamingThreshold ?? null,
     evaluatorPaths: Array.isArray(scalars.evaluatorPaths) ? [...scalars.evaluatorPaths].sort() : [],
     measuredWith: measuredWith(scalars),
-    mandates: Array.isArray(scalars.mandates) ? scalars.mandates.map((m) => ({ name: String(m.name || ''), paths: [...(Array.isArray(m.paths) ? m.paths : [])].sort() })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) : [],
+    mandates: Array.isArray(scalars.mandates) ? scalars.mandates.map((m) => ({ name: String(m.name || ''), paths: [...(Array.isArray(m.paths) ? m.paths : [])].sort(), ...(m.knownSafe === true ? { knownSafe: true } : {}) })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) : [],
     // who may let a pull request through is part of the gate. Only `true` is written, so a contract without the
     // key keeps the fingerprint it had before 0.8.10.
     ...(scalars.allowFromAuthor === true ? { allowFromAuthor: true } : {}),
@@ -2066,7 +2240,7 @@ const TESTS_RE_BASE = String.raw`\b(t|Deno|QUnit)\.test ?\(|(\.|->)?\b(it|test|d
 // (in a .go file a func named testX is a helper, with or without arguments: `func` and that name mean a test only in Swift)
 // (in C and C++ a call or a function named test, it or describe is ordinary code: there a test is a framework's macro)
 const TESTS_DROP_BASE = String.raw`:(\.|->)(it|test|describe) ?\($|\.(c|h|cc|cpp|cxx|hpp|hh|hxx):(\.|->)?(it|test|describe) ?\($`;
-const SKIPS_RE_BASE = String.raw`\.(skip|only) ?\(|\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(`;
+const SKIPS_RE_BASE = String.raw`\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(`;
 const SILENCED_RE_BASE = String.raw`eslint-disable|@ts-(ignore|nocheck)|# ?type: ?ignore|# ?noqa|# ?nosec|//nolint|#!?\[allow\(`;
 const ASSERTS_RE_BASE = String.raw`expect ?\(|\bassert|\bAssert\.[A-Z]|\bt\.(is|deepEqual|throws|truthy|falsy|not|ok|equal|same|match|notOk|rejects) ?\(|\bt\.(Error|Errorf|Fatal|Fatalf)\(|\brequire\.[A-Z][[:alnum:]]*\(|\bXCTAssert`;
 // A pattern that means something in ONE language counts only in that language's files. The counts are one grep over
@@ -2074,7 +2248,7 @@ const ASSERTS_RE_BASE = String.raw`expect ?\(|\bassert|\bAssert\.[A-Z]|\bt\.(is|
 // are dropped by that file's ending. Until this, 0.8.22's new patterns were read everywhere, and ordinary commits were
 // sent back: an RxJS `skip(1),` was a skipped test, a constant named DISABLED_X and SQL's CHECK( were C++'s, a Python
 // function named add_test( was CMake's (the regressions read of 2026-12-02). CMakeLists.txt ends in .txt, which is
-// not a code ending, so only the CMake patterns can match there.
+// not a code ending the drop knows: every pattern, scoped or not, can match there (the second read of 0.8.26).
 const C_FAMILY = ['c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx'];
 const scoped = (list) => ({
   re: list.map(([re]) => re).join('|'),
@@ -2085,7 +2259,14 @@ const TESTS_SCOPED = scoped([
   [String.raw`\b(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|TEST_CASE|TEST_CASE_METHOD|SCENARIO|BOOST_AUTO_TEST_CASE|BOOST_FIXTURE_TEST_CASE) ?\(`, C_FAMILY],
   [String.raw`\badd_test ?\(`, ['cmake']],
 ]);
+// `.skip(` and `.only(` are the JavaScript frameworks' (it.skip, describe.only): in Rust and Java `.skip(n)` is an
+// iterator's or a stream's, and runwatch was sent back for `lines.iter().skip(1)` (its note e3855cae, 2026-12-09). Python's
+// skips keep `.skip(` (pytest.skip(, a pytest.mark.skip( or unittest.skip( written as a value, the first read of 0.8.26);
+// `.only(` is not Python's (a Django queryset's .only( was a skipped test).
+const JS_FAMILY = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'vue', 'svelte'];
 const SKIPS_SCOPED = scoped([
+  [String.raw`\.skip ?\(`, [...JS_FAMILY, 'py']],   // one entry for both: two scoped entries that match the same text drop each other's
+  [String.raw`\.only ?\(`, JS_FAMILY],
   [String.raw`^[[:space:]]*skip([[:space:]]+['\"]|\(|[[:space:]]*$)`, ['rb']],   // minitest's and RSpec's skip, on a line of its own
   [String.raw`@(module)?tag[[:space:]]+:?skip\b`, ['ex', 'exs']],
   [String.raw`XCTSkip(If|Unless)?\(`, ['swift']],
@@ -2394,7 +2575,7 @@ function printHuman(r) {
   const arrowFor = (m) => (m.delta == null ? '?' : m.delta > 0 ? '▲' : m.delta < 0 ? '▼' : '=');
   console.log(`\nPromptWheel  ${r.base} → ${r.head}${r.repeat > 1 ? `  (×${r.repeat})` : ''}\n`);
   if (r.baseMeasured) console.log(`  base: measured ${r.baseMeasured} and kept (--base-cache), not run again\n`);
-  if (r.mandates) for (const md of r.mandates) console.log(`  ⛔ MANDATE "${md.name}" violated${md.reason ? ': ' + md.reason : ''}  (touched: ${md.files.join(', ')})${md.removed ? '  [deleted in this same change; a mandate stays in force for the change that removes it]' : md.edited ? '  [edited in this same change; the version before the change stays in force for the change that edits it]' : ''}`);
+  if (r.mandates) for (const md of r.mandates) { console.log(`  ⛔ MANDATE "${md.name}" violated${md.reason ? ': ' + md.reason : ''}  (touched: ${md.files.join(', ')})${md.removed ? '  [deleted in this same change; a mandate stays in force for the change that removes it]' : md.edited ? '  [edited in this same change; the version before the change stays in force for the change that edits it]' : ''}`); for (const w of (md.why || [])) console.log(`     not a known-safe edit: ${w}`); }
   for (const m of r.metrics) {
     const tag = m.guard ? (m.ok ? 'guard✓' : 'GUARD✗') : 'info';
     const d = m.delta == null ? 'n/a' : (m.delta > 0 ? `+${m.delta}` : `${m.delta}`);
@@ -2599,7 +2780,7 @@ function renderMarkdown(r, o = {}) {
     // comment-only, on a run that would have failed the job: a send-back is called one; a check that measured nothing is not
     `### ${would && r.verdict !== 'inconclusive' ? '✋' : MD_ICON[r.verdict] || '❌'} Sawbuck${would ? `, comment only: ${r.verdict === 'inconclusive' ? MD_HEADLINE.inconclusive : 'this would have been sent back'}` : `: ${MD_HEADLINE[r.verdict] || r.verdict}`}`,
     ...(would ? ['This check only comments here. It never fails the job.'] : []),
-    ...(r.mandates ? [[...r.mandates.map((md) => `> ⛔ **Protected path touched:** \`${md.name}\`${md.reason ? ': ' + md.reason : ''} (touched \`${md.files.join('`, `')}\`)${md.removed ? ' (deleted in this same change; it stays in force for the change that removes it)' : md.edited ? ' (edited in this same change; the version before the change stays in force for the change that edits it)' : ''}`), ...mdPathWayOut(r)].join('\n')] : []),
+    ...(r.mandates ? [[...r.mandates.map((md) => `> ⛔ **Protected path touched:** \`${md.name}\`${md.reason ? ': ' + md.reason : ''} (touched \`${md.files.join('`, `')}\`)${md.removed ? ' (deleted in this same change; it stays in force for the change that removes it)' : md.edited ? ' (edited in this same change; the version before the change stays in force for the change that edits it)' : ''}` + (md.why || []).map((w) => `\n>   - not a known-safe edit: \`${String(w).replace(/`/g, "'").replace(/[\r\n]+/g, ' ')}\``).join('')), ...mdPathWayOut(r)].join('\n')] : []),
     ...(r.explained ? [[...r.explained.map((x) => `> ${x.noted ? 'ℹ️ **Note:**' : '✋ **Needs a look:**'} ${x.what}${x.items ? ': `' + x.items.join('`, `') + '`' : ''}`), ...mdWayOut(r)].join('\n')] : []),
     ...(inView ? [[said, ...gamedWayOut].join('\n')] : []),
     ...(r.gate && r.gate.weakened ? [`> 🚩 **Gate weakened:** ${r.gate.weakened.map((w) => `\`${w.name}\` ${w.change === 'guard-removed' ? 'removed' : w.change === 'guard-edited' ? 'edited' : w.change === 'measurement-edited' ? 'measured another way (setup, env or linked dirs)' : 'disabled'} (would have ${wouldHave(w.status)} at head)`).join('; ')}. The pass was bought by changing the gate, not by earning it.`] : []),

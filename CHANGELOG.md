@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.26 (2026-12-10): known-safe edits, and Rust's skip
+
+- **Known-safe edits of a protected file.** A mandate with `"knownSafe": true` lets through the merge gate's known-safe
+  edits of a workflow or a release.json: a name, a timeout, a runner, the same allowlisted action pinned by a full
+  commit, and edits that only make CI stricter. The opt-in counts only where the base's contract has it too, and the
+  report and the pull request comment say why each other edit still fails. A script inside a workflow is read as
+  written, and the workflow that runs the check is always the owner's. Without the opt-in a mandate is as strict as
+  before.
+- **`.skip(` counts as a skipped test in JavaScript-family and Python files, `.only(` in JavaScript only** (and, as every
+  pattern does, in CMakeLists.txt). In Rust and Java `.skip(n)` belongs to an iterator or a stream, and a file that read
+  `lines.iter().skip(1)` was counted as one more skipped test; in Python a Django queryset's `.only(` was too. A contract
+  keeps the count commands it was signed with: sign it again to take the new ones.
+
 ## 0.8.25 (2026-12-08): the engine inside Sawbuck
 
 - **The npm description and the README say what PromptWheel is now: the check engine inside Sawbuck.** To check an
