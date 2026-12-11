@@ -1,6 +1,6 @@
 {
   "name": "promptwheel",
-  "version": "0.8.26",
+  "version": "0.8.27",
   "description": "The check engine inside Sawbuck. To check your agent's work, install sawbuck: npx -y sawbuck contract. This package stays for the engine's pins, its library API and its GitHub Action.",
   "type": "module",
   "bin": {

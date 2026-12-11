@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.27 (unreleased): the words of one vocabulary
+## 0.8.27 (2026-12-11): the words of one vocabulary
 
 - **The printed verdict says what was edited:** "editing the tests, config or grader", not "editing the goalposts".
 - **A gamed metric reads `GAMED:`** with no flag emoji, and a weakened guard reads "GAMED, the check was weakened", not
