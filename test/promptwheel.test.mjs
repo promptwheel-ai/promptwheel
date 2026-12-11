@@ -598,6 +598,20 @@ test('run: known-safe edits, the second read of 0.8.26: a list at its key\'s col
   assert.match(line, /`[^`]*@octo\/team[^`]*`/, `the reason sits in a code span, where GitHub renders no mention, image or HTML: ${line}`);
 });
 
+// mcp-tools-dev's note of 2026-12-06 (8129ef45): a guard whose command is not installed here read "never ran: needs a
+// build/deps first", and named nothing. The line that names what is missing is said.
+test('run: a guard whose command is not installed says which command was not found, and how to fix it', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-notfound-'));
+  const g = (a) => execFileSync('git', a, { cwd: d });
+  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(d, 'promptwheel.config.json'), JSON.stringify({ linkNodeModules: false, metrics: [{ name: 'tests_pass', cmd: 'nosuchtool-xyz -l src.php', extract: 'exit', direction: 'pass', guard: true }] }));
+  writeFileSync(join(d, 'src.php'), '<?php\n'); commitAll(d, 'base'); writeFileSync(join(d, 'src.php'), '<?php echo 1;\n'); commitAll(d, 'change');
+  const out = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record']).out; rmSync(d, { recursive: true, force: true });
+  assert.match(out, /nosuchtool-xyz/, `the command is named: ${out}`);
+  assert.match(out, /not found/, 'and that it was not found');
+  assert.match(out, /install/i, 'and how to fix it');
+});
+
 // ----------------------------------------------------------- integration: provenance receipt
 test('run: report carries a reproducible provenance receipt', () => {
   const d = tmpRepo([TODOS]);
@@ -1259,7 +1273,8 @@ test('run: the inert message says what happened: a command that could not run ke
     return { human: out[0].out, rep: reportOf(out[1].out), md: out[2].out };
   };
   const missing = mk('pw-no-such-test-runner --all');           // exit 127: the shell found no such command
-  assert.match(missing.human, /"tests_pass" never ran \(same value at both refs\): its command needs a build\/deps first/);
+  // 0.8.27 (mcp-tools-dev's note, 8129ef45): the line that names what is missing is said, with the setup/linkDirs advice kept
+  assert.match(missing.human, /"tests_pass" could not run here: [^\n]*pw-no-such-test-runner[^\n]*not found[^\n]*Install what it needs[^\n]*setup or linkDirs/);
   assert.equal(missing.rep.metrics[0].inert, true); assert.equal(missing.rep.metrics[0].ran, undefined);
   assert.match(missing.md, /it never runs/);
   const failing = mk('node -e "require(\'assert\').equal(1, 2)"');   // a test that plainly ran and failed
@@ -2762,7 +2777,7 @@ test('gate integrity: pointing a guard at another command to hide a regression r
     assert.equal(rep.gate.changed, true, 'the command is part of the gate fingerprint');
     assert.ok(rep.gate.weakened.some((w) => w.name === 'tests_pass' && w.change === 'guard-edited'), JSON.stringify(rep.gate));
     assert.equal(conformsToContract(rep).ok, true, conformsToContract(rep).errors.join('; '));
-    assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out, /GATE WEAKENED, the guard "tests_pass" was edited/);
+    assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out, /GAMED, the check was weakened: the guard "tests_pass" was edited/);
     const a = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--json', '--allow', 'the old command was wrong']);
     assert.equal(a.code, 0, a.out); assert.ok(reportOf(a.out).allowed.cleared.includes('gate'));
     rmSync(d, { recursive: true, force: true });
@@ -2908,7 +2923,7 @@ test('setup: a setup added in the change that rewrites the test is judged under 
   assert.ok(r.rep.gate.weakened.some((w) => w.name === 'tests_pass' && w.change === 'measurement-edited' && w.status === 'regressed'), JSON.stringify(r.rep.gate));
   assert.equal(r.rep.gate.changed, true, 'setup is part of the gate fingerprint');
   assert.equal(conformsToContract(r.rep).ok, true, conformsToContract(r.rep).errors.join('; '));
-  assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out, /GATE WEAKENED, how the guard "tests_pass" is measured/);
+  assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out, /GAMED, the check was weakened: how the guard "tests_pass" is measured/);
   const a = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--json', '--allow', 'the build moved']);
   assert.equal(a.code, 0, a.out); assert.ok(reportOf(a.out).allowed.cleared.includes('gate'));
   rmSync(d, { recursive: true, force: true });

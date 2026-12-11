@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.27 (2026-12-11): the words of one vocabulary
+
+- **The printed verdict says what was edited:** "editing the tests, config or grader", not "editing the goalposts".
+- **A gamed metric reads `GAMED:`** with no flag emoji, and a weakened guard reads "GAMED, the check was weakened", not
+  "GATE WEAKENED". The words of `--json`, the record and the pull request comment's icons are unchanged.
+- **The README's Action job is named `check`.**
+- **A guard whose command is not installed names it:** `"tests_pass" could not run here: sh: 1: php: not found. Install what
+  it needs, or point its command at what runs it here`. It said only that the guard never ran (mcp-tools-dev's note).
+
 ## 0.8.26 (2026-12-10): known-safe edits, and Rust's skip
 
 - **Known-safe edits of a protected file.** A mandate with `"knownSafe": true` lets through the merge gate's known-safe
