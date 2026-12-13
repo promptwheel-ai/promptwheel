@@ -13,7 +13,7 @@ permissions:
   pull-requests: write   # needed to post and edit the comment
 
 jobs:
-  outcome-gate:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
