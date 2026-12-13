@@ -88,6 +88,14 @@ reason turned a would-be `gamed`, `fail` or `inconclusive` into `pass`: `cleared
 `gate`, or `mandate:<name>` it cleared, and each cleared metric carries `allowed: true` and keeps its
 `gamingReason`, so a consumer can say what was allowed and why it would have failed.
 
+A guard that failed or measured nothing says why (0.8.28 on). `metrics[].output` holds the last lines its
+command printed when it failed (`{ at: 'base' | 'head', lines }`, at most 20). `notLinked` names what the
+folder has and the clean copy did not get: `byLinkDirs`, the node_modules folders a declared `linkDirs`
+leaves out, and `own`, a tool's own folders inside node_modules (`.prisma`, `.cache`), which are never
+linked. `contract: { from: 'folder', matchesHead: false }` is present when the contract that was measured
+is not the one committed at the head. These lines are for a terminal or a job's log. Do not post
+`output` where secrets are not hidden: it is what a command printed.
+
 Self-check your implementation against this schema with `conformsToContract` (see part 4 below).
 
 ---

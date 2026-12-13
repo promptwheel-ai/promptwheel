@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.28 (2026-12-12): a guard that fails in the clean copy says why
+
+From site-review's notes: a check that read "ran and failed before and after this change" on every pull request of a
+repo whose suite passes, for months, with nothing in a run to go by.
+
+- **The last lines a failing guard printed are shown**, up to 20, under its warning in the terminal and in the Action
+  step's log (`metrics[].output` in `--json`). Beside a guard that measured nothing, and beside one that passed before
+  and fails after. Never in the pull request comment or the job summary: a runner hides its secrets in a log only.
+- **What the clean copy did not get is named** beside such a guard (`notLinked`): the `node_modules` folders a declared
+  `linkDirs` leaves out and the default would link, and a tool's own folders inside `node_modules` (`.prisma`, `.cache`).
+  Those are still not linked: a `setup` that makes one in the copy would write into the real one. The note says to make
+  it with `setup`.
+- **A contract in the folder that is not the head's is said** (`contract`): a run started from a checkout of another
+  commit measured with that checkout's `promptwheel.config.json`, silently.
+- **The Action prints the step's log on `inconclusive: pass` too**, so a check that measures nothing says why there.
+- **The last old words:** a weakened guard no longer reads "goalpost moved", nor does the refusal of a `--base-cache`
+  inside the repository or the README. The example workflow's job is `check`.
+- **The plugin's skill is `/promptwheel:check`** (plugin 0.1.17). It was `/promptwheel:gate`.
+
 ## 0.8.27 (2026-12-11): the words of one vocabulary
 
 - **The printed verdict says what was edited:** "editing the tests, config or grader", not "editing the goalposts".

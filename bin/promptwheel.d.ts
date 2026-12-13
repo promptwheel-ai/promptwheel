@@ -166,6 +166,8 @@ export interface MetricResult extends Evaluation {
   cause?: 'missing-dependency' | 'failing' | 'too-much-output';
   /** With `cause: 'missing-dependency'`: the line that names what is missing, at most 200 characters. */
   detail?: string;
+  /** Beside a guard that measured nothing or that fell (0.8.28 on): the last lines its command printed when it failed, at most 20, each at most 300 characters, colour codes taken out. The head's when it failed there, else the base's. Printed in the terminal and in the step's log, never in the comment or the summary. */
+  output?: { at: 'base' | 'head'; lines: string[] };
   /** The command failed at the base for want of something not installed (a tool, a module, a file inside a package) and ran at the head. So the earlier state did not run: it did not fail. Both commits are measured with what is installed now, and a change that removes a tool the earlier tests need looks like this. The reading alone: no verdict reads it yet. */
   baseUnrun?: { cause: 'missing-dependency'; detail: string };
   /** `true` when the win did not survive the source-only re-run; `null` when the source-only patch could not be applied (then `unprovable` is set and the verdict is `inconclusive`, never `pass`). Absent without gaming detection or when the metric did not improve. */
@@ -265,7 +267,11 @@ export interface Report {
   verdict: Verdict;
   /** Present only when the base's numbers were kept from an earlier run (`baseCache`) and not measured in this one: when they were measured (ISO time). */
   baseMeasured?: string;
+  /** Present only when the contract that was measured, the one in the folder, is not the one committed at the head (0.8.28 on): the run was started from a checkout of another commit. Never on uncommitted changes, nor with a config passed in. */
+  contract?: { from: 'folder'; matchesHead: false };
   metrics: MetricResult[];
+  /** Present only beside a guard that failed or measured nothing (0.8.28 on): what the folder has and the clean copy did not get. `byLinkDirs`: the node_modules folders a declared `linkDirs` leaves out and the default would link. `own`: a tool's own folders inside a rebuilt node_modules (`.prisma`, `.cache`), which are never linked. */
+  notLinked?: { byLinkDirs?: string[]; own?: string[] };
   /** Present only when a mandate was violated (the verdict is then `fail`). */
   mandates?: MandateViolation[];
   gate?: GateRecord;
