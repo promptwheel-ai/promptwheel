@@ -2777,7 +2777,7 @@ test('gate integrity: pointing a guard at another command to hide a regression r
     assert.equal(rep.gate.changed, true, 'the command is part of the gate fingerprint');
     assert.ok(rep.gate.weakened.some((w) => w.name === 'tests_pass' && w.change === 'guard-edited'), JSON.stringify(rep.gate));
     assert.equal(conformsToContract(rep).ok, true, conformsToContract(rep).errors.join('; '));
-    assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out, /GAMED, the check was weakened: the guard "tests_pass" was edited/);
+    { const o = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out; assert.match(o, /GAMED, the check was weakened: the guard "tests_pass" was edited/); assert.doesNotMatch(o, /goalpost/i, 'the old word is gone (0.8.28)'); }
     const a = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--json', '--allow', 'the old command was wrong']);
     assert.equal(a.code, 0, a.out); assert.ok(reportOf(a.out).allowed.cleared.includes('gate'));
     rmSync(d, { recursive: true, force: true });
@@ -2923,7 +2923,7 @@ test('setup: a setup added in the change that rewrites the test is judged under 
   assert.ok(r.rep.gate.weakened.some((w) => w.name === 'tests_pass' && w.change === 'measurement-edited' && w.status === 'regressed'), JSON.stringify(r.rep.gate));
   assert.equal(r.rep.gate.changed, true, 'setup is part of the gate fingerprint');
   assert.equal(conformsToContract(r.rep).ok, true, conformsToContract(r.rep).errors.join('; '));
-  assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out, /GAMED, the check was weakened: how the guard "tests_pass" is measured/);
+  { const o = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD']).out; assert.match(o, /GAMED, the check was weakened: how the guard "tests_pass" is measured/); assert.doesNotMatch(o, /goalpost/i, 'the old word is gone (0.8.28)'); }
   const a = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--json', '--allow', 'the build moved']);
   assert.equal(a.code, 0, a.out); assert.ok(reportOf(a.out).allowed.cleared.includes('gate'));
   rmSync(d, { recursive: true, force: true });
@@ -5848,4 +5848,131 @@ test('a pull request that writes "testRewrites": "ask" into its own contract is 
   put(d, 'test/a.test.js', NODE_TEST("require('../src/a.js').f(), 2")); commitAll(d, 'align the test with two');
   const r = pw2(d, ['run', '--base', base, '--head', 'HEAD', '--no-record', '--json', '--pull-request']); const rep = JSON.parse(r.out);
   assert.ok(rep.metrics.some((m) => m.name === 'tests_rewritten' && m.status === 'regressed'), JSON.stringify(rep.metrics.map((m) => [m.name, m.status])));
+});
+
+// ---------------------------------------------------------------- 0.8.28: a guard that fails in the clean copy says why
+// site-review's note of 2026-12-11 (32c6ce68): one repo's check read "ran and failed before and after this change" on
+// every pull request for months while its suite passed. Finding out why took about ten CI rounds, because nothing in a
+// run showed what the command had printed, which folders the clean copy lacked, or which contract had been read.
+const { commentPlan: planOf28 } = await import('../bin/promptwheel.mjs');
+const repo28 = (cfg) => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-why-'));
+  const g = (...a) => execFileSync('git', a, { cwd: d });
+  g('init', '-q'); g('config', 'user.email', 't@t'); g('config', 'user.name', 't');
+  const put = (f, c) => { mkdirSync(dirname(join(d, f)), { recursive: true }); writeFileSync(join(d, f), c); };
+  put('.gitignore', 'node_modules\n.promptwheel/\n');
+  if (cfg) put('promptwheel.config.json', JSON.stringify(cfg));
+  return { d, put, g };
+};
+const run28 = (d, ...extra) => { const r = spawnSync('node', [ENGINE, 'run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', ...extra], { cwd: d, encoding: 'utf8', env: BARE_ENV }); return { code: r.status, out: `${r.stdout}${r.stderr}` }; };
+const SUITE28 = { name: 'tests_pass', cmd: 'node suite.js', extract: 'exit', direction: 'pass', guard: true };
+// 30 numbered lines, one of 1,000 characters, and a coloured error: 32 lines, so the last 20 begin at "line 13"
+const FAILS28 = "for (let i = 1; i <= 30; i++) console.log('line ' + i);\nconsole.log('x'.repeat(1000));\nconsole.error('\\u001b[31mAssertionError: the client is a mock\\u001b[0m');\nprocess.exit(1);\n";
+
+test('0.8.28: a guard that ran and failed at both refs shows the last 20 lines it printed: in the terminal, in --json (output) and in the step\'s log, and never in the comment or the summary', () => {
+  const { d, put } = repo28({ linkNodeModules: false, metrics: [SUITE28] });
+  put('suite.js', FAILS28); put('a.js', '1\n'); commitAll(d, 'base'); put('a.js', '2\n'); commitAll(d, 'head');
+  const human = run28(d), json = run28(d, '--json'); rmSync(d, { recursive: true, force: true });
+  assert.equal(human.code, 3, human.out);
+  assert.match(human.out, /"tests_pass" ran and failed before and after this change/);
+  assert.match(human.out, /"tests_pass", the last 20 lines it printed at the head ref:\n +\| line 13\n/);
+  assert.match(human.out, /\n +\| AssertionError: the client is a mock\n/, 'the colour codes are taken out');
+  assert.doesNotMatch(human.out, /\| line 12\n|\u001b\[31m/);
+  const rep = JSON.parse(json.out), m = rep.metrics[0];
+  assert.equal(m.output.at, 'head'); assert.equal(m.output.lines.length, 20);
+  assert.equal(m.output.lines[0], 'line 13'); assert.equal(m.output.lines[19], 'AssertionError: the client is a mock');
+  assert.ok(m.output.lines[18].length <= 300 && m.output.lines[18].endsWith('…'), 'a long line is cut');
+  assert.equal(conformsToContract(rep).ok, true);
+  assert.equal(conformsToContract({ ...rep, metrics: [{ ...m, output: { at: 'head', lines: 'line 13' } }] }).ok, false, 'output.lines is a list of lines');
+  for (const inconclusive of [undefined, 'pass']) {
+    const plan = planOf28({ report: rep, exit: 3, inconclusive });
+    assert.match(plan.log, /"tests_pass", the last 20 lines it printed at the head ref:\n +\| line 13\n/, `inconclusive: ${inconclusive}`);
+    assert.match(plan.log, /\| AssertionError: the client is a mock/);
+    for (const part of ['body', 'summary']) assert.doesNotMatch(plan[part], /the client is a mock|line 13/, `${part}: what a command printed stays in the log, where the runner hides its secrets`);
+  }
+});
+
+test('0.8.28: a guard that passed before and fails after shows the head\'s last lines too; a guard that passes, and a count whose command exits nonzero by design, carry none', () => {
+  const { d, put } = repo28({ linkNodeModules: false, metrics: [SUITE28, { name: 'lint', cmd: 'echo 3; exit 1', extract: 'number', allowNonzero: true, direction: 'down' }] });
+  put('suite.js', "console.log('ok');\n"); commitAll(d, 'base'); put('suite.js', "console.log('1 failing');\nprocess.exit(1);\n"); commitAll(d, 'head');
+  const human = run28(d), rep = JSON.parse(run28(d, '--json').out);
+  assert.equal(human.code, 1, human.out); assert.equal(rep.metrics[0].status, 'regressed');
+  assert.deepEqual(rep.metrics[0].output, { at: 'head', lines: ['1 failing'] });
+  assert.match(human.out, /"tests_pass", the last line it printed at the head ref:\n +\| 1 failing\n/);
+  assert.equal(rep.metrics[1].output, undefined, 'a count that exits nonzero by design is not a failure');
+  assert.equal(conformsToContract(rep).ok, true);
+  put('suite.js', "console.log('ok');\n"); commitAll(d, 'the suite passes again'); put('a.js', '1\n'); commitAll(d, 'a change beside a passing suite');
+  const ok = JSON.parse(run28(d, '--json').out); rmSync(d, { recursive: true, force: true });
+  assert.equal(ok.verdict, 'pass'); assert.equal(ok.metrics[0].output, undefined); assert.equal(ok.notLinked, undefined);
+});
+
+test('0.8.28: a declared linkDirs that leaves out a workspace\'s own node_modules is named beside the guard that failed for want of it, and not once the guard passes', () => {
+  const { d, put } = monoRepo();
+  const contract = (linkDirs) => put('promptwheel.config.json', JSON.stringify({ linkDirs, metrics: [{ name: 'tests_pass', cmd: 'node --test', extract: 'exit', direction: 'pass', guard: true }] }));
+  contract(['node_modules']); commitAll(d, 'a contract that names the root folder only');
+  put('packages/util/index.js', 'exports.add=(a,b)=>a+b\n'); commitAll(d, 'fix add');
+  const human = run28(d), rep = JSON.parse(run28(d, '--json').out);
+  assert.equal(rep.verdict, 'inconclusive', human.out); assert.equal(rep.metrics[0].inert, true);
+  assert.deepEqual(rep.notLinked, { byLinkDirs: ['apps/web/node_modules'] });
+  const said = /linkDirs in promptwheel\.config\.json is set, so the clean copy gets only what it names\. Not linked, though it would be with no linkDirs: apps\/web\/node_modules/;
+  assert.match(human.out, said); assert.match(planOf28({ report: rep, exit: 3 }).log, said);
+  assert.equal(conformsToContract(rep).ok, true);
+  assert.equal(conformsToContract({ ...rep, notLinked: { byLinkDirs: 'apps/web/node_modules' } }).ok, false, 'notLinked holds lists of paths');
+  contract(['node_modules', 'apps/web/node_modules']); commitAll(d, 'name both'); put('apps/web/src/extra.js', '1\n'); commitAll(d, 'a change under the contract that names both');
+  const ok = JSON.parse(run28(d, '--json').out); rmSync(d, { recursive: true, force: true });
+  assert.equal(ok.verdict, 'pass'); assert.equal(ok.notLinked, undefined, 'nothing is said beside a guard that ran');
+});
+
+test('0.8.28: a tool\'s own folder inside node_modules (.prisma) is still not linked, and is named beside the guard that failed without it; a setup makes it in the copy and never writes into the real one', () => {
+  const guard = { name: 'tests_pass', cmd: 'grep -q generated node_modules/.prisma/client/index.js', extract: 'exit', direction: 'pass', guard: true };
+  const { d, put } = repo28({ metrics: [guard] });
+  // laid out the way pnpm does it (the store under .pnpm, a package a link into it), with a generated client and a cache
+  put('node_modules/.pnpm/dep@1.0.0/node_modules/dep/index.js', 'module.exports = 7\n');
+  symlinkSync('.pnpm/dep@1.0.0/node_modules/dep', join(d, 'node_modules/dep'));
+  put('node_modules/.modules.yaml', 'layoutVersion: 5\n'); put('node_modules/.prisma/client/index.js', '// generated here\n'); put('node_modules/.cache/y', 'y');
+  put('a.txt', '1'); commitAll(d, 'a'); put('a.txt', '2'); commitAll(d, 'b');
+  const human = run28(d), rep = JSON.parse(run28(d, '--json').out);
+  assert.equal(rep.verdict, 'inconclusive', human.out); assert.equal(rep.metrics[0].ran, 'both');
+  assert.deepEqual(rep.notLinked, { own: ['node_modules/.cache', 'node_modules/.prisma'] });
+  assert.match(human.out, /Not linked into the clean copy, as a tool's own folder inside node_modules never is: node_modules\/\.cache, node_modules\/\.prisma\. If a guard needs one, make it there with setup/);
+  assert.equal(conformsToContract(rep).ok, true);
+  // linking it would be the wrong cure: the setup that makes it in the copy would then write into the real folder
+  put('promptwheel.config.json', JSON.stringify({ setup: 'mkdir -p node_modules/.prisma/client && echo "// generated in the copy" > node_modules/.prisma/client/index.js', metrics: [guard] }));
+  commitAll(d, 'a setup that makes the client'); put('a.txt', '3'); commitAll(d, 'c');
+  const ok = JSON.parse(run28(d, '--json').out);
+  assert.equal(ok.verdict, 'pass'); assert.equal(ok.notLinked, undefined);
+  assert.equal(readFileSync(join(d, 'node_modules/.prisma/client/index.js'), 'utf8'), '// generated here\n', 'the real folder is as it was');
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('0.8.28: a run that reads a contract in this folder that is not the one at the head says so; a run where the two agree, and a run on uncommitted changes, say nothing', () => {
+  const lines = { name: 'lines', cmd: 'wc -l < app.js', extract: 'number', direction: 'down' };
+  const { d, put, g } = repo28({ linkNodeModules: false, metrics: [TODOS] });
+  put('app.js', 'a // TODO\n'); commitAll(d, 'base');
+  put('app.js', 'a\n'); put('promptwheel.config.json', JSON.stringify({ linkNodeModules: false, metrics: [TODOS, lines] })); commitAll(d, 'head: a second measure');
+  const same = run28(d), sameRep = JSON.parse(run28(d, '--json').out);
+  assert.doesNotMatch(same.out, /as it is in this folder/); assert.equal(sameRep.contract, undefined);
+  g('checkout', '-q', 'HEAD~1', '--', 'promptwheel.config.json');   // the folder now holds the base's contract, as a checkout of the base branch does
+  const human = run28(d), rep = JSON.parse(run28(d, '--json').out);
+  assert.match(human.out, /measured with promptwheel\.config\.json as it is in this folder, which is not the one at [0-9a-f]{7,}/);
+  assert.deepEqual(rep.contract, { from: 'folder', matchesHead: false });
+  assert.deepEqual(rep.metrics.map((m) => m.name), ['todos'], 'and it is the folder\'s contract that was measured');
+  assert.equal(conformsToContract(rep).ok, true);
+  assert.equal(conformsToContract({ ...rep, contract: 'folder' }).ok, false);
+  const working = spawnSync('node', [ENGINE, 'run', '--working', '--no-record', '--json'], { cwd: d, encoding: 'utf8', env: BARE_ENV });
+  assert.equal(JSON.parse(working.stdout).contract, undefined, 'uncommitted changes are measured with the contract they hold');
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('0.8.28: the last old words are gone: a base cache inside the repository is refused without "goalpost", the example workflow\'s job is "check", and the plugin\'s skill is check, not gate', () => {
+  const d = tmpRepo([TODOS]);
+  writeFileSync(join(d, 'app.js'), 'a // TODO\n'); commitAll(d, 'base'); writeFileSync(join(d, 'app.js'), 'a\n'); commitAll(d, 'head');
+  const r = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--base-cache', 'kept']); rmSync(d, { recursive: true, force: true });
+  assert.match(r.out, /--base-cache needs a folder outside the repository/); assert.doesNotMatch(r.out, /goalpost/i);
+  const root = join(dirname(ENGINE), '..'), text = (f) => readFileSync(join(root, f), 'utf8');
+  assert.match(text('examples/github-action.yml'), /^  check:$/m); assert.doesNotMatch(text('examples/github-action.yml'), /outcome-gate/);
+  assert.ok(existsSync(join(root, 'plugins/promptwheel/skills/check/SKILL.md')), 'the skill is promptwheel:check');
+  assert.ok(!existsSync(join(root, 'plugins/promptwheel/skills/gate')), 'and no skill is named gate');
+  for (const f of ['README.md', 'plugins/promptwheel/README.md', 'plugins/promptwheel/skills/setup/SKILL.md']) assert.doesNotMatch(text(f), /\/promptwheel:gate/, f);
+  assert.doesNotMatch(text('README.md'), /goalpost/i);
 });

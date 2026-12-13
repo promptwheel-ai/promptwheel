@@ -273,7 +273,11 @@ function whyFailed(text) {
   const short = (p) => (p.length > 60 ? `${p.slice(0, 16)}…${p.slice(-40)}` : p);
   return m ? { cause: 'missing-dependency', detail: m[0].trim().replace(/\/[^\s'"]+/g, short).slice(0, 300) } : { cause: 'failing' };
 }
-const failNotes = new WeakMap();   // samples -> why the last failing run failed
+// The last lines a failing command printed, kept beside the hint. A guard that fails in the clean copy and passes for
+// the person is not explained by a verdict: one repo's read "ran and failed" for months with nothing to go by
+// (site-review's note of 2026-12-11). Read from the end of what was printed, colour codes out, a long line cut.
+const lastLines = (text, n = 20) => String(text || '').slice(-65536).replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim()).slice(-n).map((l) => (l.length > 300 ? `${l.slice(0, 299)}…` : l));
+const failNotes = new WeakMap();   // samples -> why the last failing run failed, and its last lines (tail)
 function runMetric(cwd, m, env, codes, notes) {
   let stdout = '', code = 0, status = 0;
   // Never leak the harness's own node:test context into the measured gate: a metric like
@@ -286,7 +290,7 @@ function runMetric(cwd, m, env, codes, notes) {
     // repo found it (tap prints every assertion when its output is a pipe): the check said "your tests fail" about
     // a suite that passes.
     stdout = execSync(m.cmd, { cwd, env: childEnv, shell: contractShell(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: (m.timeoutSec ?? 300) * 1000, maxBuffer: 1024 * 1024 * 1024 });
-  } catch (e) { status = e.status ?? null; code = e.status ?? 1; stdout = `${e.stdout || ''}${e.stderr || ''}`; if (notes) notes.push(e.code === 'ENOBUFS' ? { cause: 'too-much-output', detail: 'the command printed more than 1 GB, so it was stopped before it finished' } : whyFailed(`${e.stderr || ''}\n${e.stdout || ''}`)); }
+  } catch (e) { status = e.status ?? null; code = e.status ?? 1; stdout = `${e.stdout || ''}${e.stderr || ''}`; if (notes) notes.push(e.code === 'ENOBUFS' ? { cause: 'too-much-output', detail: 'the command printed more than 1 GB, so it was stopped before it finished' } : { ...whyFailed(`${e.stderr || ''}\n${e.stdout || ''}`), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) }); }
   if (codes) codes.push(status);
   return extract(stdout, code, m.extract, m.allowNonzero);
 }
@@ -357,7 +361,7 @@ function workspaceModuleDirs(repo) {
 // a folder is rebuilt in the worktree instead: each entry linked on its own, and an entry that points back into the
 // repo pointed at the same path in the worktree. A folder with no such entry, in a repo pnpm did not lay out, keeps
 // the single link it always had.
-function linkModules(repo, wt, d) {
+function linkModules(repo, wt, d, left) {
   const src = join(repo, d), dst = join(wt, d);
   const entries = [];
   try {
@@ -379,7 +383,9 @@ function linkModules(repo, wt, d) {
     for (const [name, rel, e] of links) {
       // a tool's own state or cache folder (pnpm's task-run state, .cache, .vite) is written to, so each worktree gets
       // its own, made by the tool. The store (.pnpm) and the executables (.bin) are read, so they are linked.
-      if (name.startsWith('.') && name !== '.bin' && name !== '.pnpm' && e.isDirectory()) continue;
+      // A generated client (.prisma) is such a folder too: linked, a setup that makes it in the copy would write into
+      // the real one. So it is not linked, and it is named beside a guard that fails without it (`left`, notLinkedIn).
+      if (name.startsWith('.') && name !== '.bin' && name !== '.pnpm' && e.isDirectory()) { if (left) left.push(join(d, name).split(sep).join('/')); continue; }
       if (name === '.bin' && e.isDirectory() && linkBin(repo, wt, join(src, name), join(dst, name))) continue;
       if (name.includes(sep)) mkdirSync(dirname(join(dst, name)), { recursive: true });
       symlinkSync(rel ? join(wt, rel) : join(src, name), join(dst, name));
@@ -403,17 +409,27 @@ function linkBin(repo, wt, src, dst) {
   for (const [n, r] of rels) { try { symlinkSync(r ? join(wt, r) : join(src, n), join(dst, n)); } catch { /* best effort, one tool at a time */ } }
   return true;
 }
-function bridgeEnv(repo, wt, cfg) {
+function bridgeEnv(repo, wt, cfg, left) {
   let root = repo; try { root = realpathSync(repo); } catch { /* keep the path as given */ }
   // with nothing declared, a Node repo links its root node_modules and each workspace's own
   const dirs = (Array.isArray(cfg.linkDirs) || cfg.linkNodeModules === false) ? linkDirsOf(cfg) : ['node_modules', ...workspaceModuleDirs(root)];
   for (const d of dirs) {
     if (!existsSync(join(root, d)) || existsSync(join(wt, d)) || !existsSync(dirname(join(wt, d)))) continue;
-    if (basename(d) === 'node_modules') linkModules(root, wt, d);
+    if (basename(d) === 'node_modules') linkModules(root, wt, d, left);
     else { try { symlinkSync(join(root, d), join(wt, d)); } catch { /* best effort */ } }
   }
   if (!cfg.env) return process.env;
   return { ...process.env, ...Object.fromEntries(Object.entries(cfg.env).map(([k, v]) => [k, String(v).replaceAll('{wt}', () => wt)])) }; // fn replacement: a literal wt avoids $-pattern interpretation
+}
+// What the folder has and a clean copy did not get, for the note beside a guard that failed or measured nothing: the
+// node_modules folders the default links and a declared `linkDirs` leaves out (byLinkDirs), and a tool's own folders
+// inside a rebuilt node_modules (own). Asked only then, so a run that measures pays nothing for it.
+function notLinkedIn(repo, cfg, own = []) {
+  let root = repo; try { root = realpathSync(repo); } catch { /* keep the path as given */ }
+  const named = Array.isArray(cfg.linkDirs) ? new Set(cfg.linkDirs.map((d) => String(d).split(sep).join('/').replace(/\/+$/, ''))) : null;
+  const byLinkDirs = named ? ['node_modules', ...workspaceModuleDirs(root)].map((d) => d.split(sep).join('/')).filter((d) => !named.has(d) && existsSync(join(root, d))).slice(0, 20) : [];
+  const out = { ...(byLinkDirs.length ? { byLinkDirs } : {}), ...(own.length ? { own: [...new Set(own)].sort().slice(0, 20) } : {}) };
+  return Object.keys(out).length ? out : null;
 }
 // an optional per-ref build (e.g. `npm run build`). Best-effort: a
 // failed setup just leaves the metric inert → INCONCLUSIVE (never a false green). Run by the
@@ -430,16 +446,18 @@ function runSetup(wt, cfg, env) {
   }
 }
 const setupFails = new WeakMap();   // a measureAt result -> how its setup failed
+const leftOut = new WeakMap();      // a measureAt result -> the folders inside node_modules its copy did not get
 
 // measure every metric `repeat` times at a ref, in a throwaway worktree (never touches your tree)
 function measureAt(repo, ref, cfg, repeat) {
   const wt = mkdtempSync(join(tmpBase(repo), tmpPrefix(repo, 'promptwheel')));
   addWorktree(repo, wt, ref);
   try {
-    const env = bridgeEnv(repo, wt, cfg);
+    const left = [], env = bridgeEnv(repo, wt, cfg, left);
     const setupFailed = runSetup(wt, cfg, env);
     const out = {};
     if (setupFailed) setupFails.set(out, setupFailed);
+    if (left.length) leftOut.set(out, left);
     for (const m of cfg.metrics) {
       const samples = [], codes = [], notes = [];
       for (let i = 0; i < repeat; i++) samples.push(runMetric(wt, m, env, codes, notes));
@@ -465,7 +483,7 @@ function measureBase(repo, base, cfg, repeat, dir) {
   // the folder by its real path, as far as it exists yet: a folder inside the repo named through a symlink is inside (lead L64)
   const realish = (x) => { const tail = []; let a = resolve(x); for (;;) { try { return join(realpathSync(a), ...tail); } catch { const up = dirname(a); if (up === a) return resolve(x); tail.unshift(basename(a)); a = up; } } };
   const abs = resolve(dir), inRepo = relative(realpathSync(repo), realish(abs));
-  if (!inRepo.startsWith('..') && !isAbsolute(inRepo)) bad(`promptwheel: --base-cache needs a folder outside the repository (got ${dir}): a kept number the change can reach is a goalpost`);
+  if (!inRepo.startsWith('..') && !isAbsolute(inRepo)) bad(`promptwheel: --base-cache needs a folder outside the repository (got ${dir}): the change being checked must not be able to reach a kept number`);
   const how = [git(['rev-parse', `${base}^{tree}`], repo), cfg.metrics.map((m) => [m.name, m.cmd ?? null, m.extract ?? 'number', m.allowNonzero === true, m.timeoutSec ?? null]), measuredWith(cfg), repeat, TOOL_VERSION, process.platform];
   const file = join(abs, `${createHash('sha256').update(JSON.stringify(how)).digest('hex').slice(0, 32)}.json`);
   const whole = (xs) => Array.isArray(xs) && xs.length === repeat && xs.every((x) => typeof x === 'number' && Number.isFinite(x));
@@ -1609,6 +1627,15 @@ function gateInner(repo, opts) {
   }
   // no contract: judged by the test command found before this change (graderBefore)
   const grader = graderBefore(repo, base, cfg); cfg = grader.cfg;
+  // Which contract was measured: the one in this folder. Run from a checkout of another commit it is not the head's, and
+  // nothing said so (site-review's note of 2026-12-11). An `extends` that reaches outside the repository cannot be read
+  // at a ref, so there the two read as the same.
+  let contract = null;
+  const inFolder = opts.working || opts.config ? null : configFile(repo);
+  if (inFolder && !inFolder.main) {
+    const atHead = gateDefAtRef(repo, head);
+    if (!(atHead && atHead.partial) && (atHead ? gateFingerprint([...atHead.metrics.values()], atHead.scalars) : null) !== gateFingerprint(cfg.metrics, cfg)) contract = { from: 'folder', matchesHead: false };
+  }
 
   // Judge by the rules as they stood before the change. Fewer readings a side is a wider band, so a change that lowers
   // its own repeat count is measured with the count the base held. A change may raise it, and the flag (the person)
@@ -1641,7 +1668,7 @@ function gateInner(repo, opts) {
       const nb = neverRan(before[m.name]), na = neverRan(after[m.name]);
       if (!nb || !na) ev.ran = !nb && !na ? 'both' : nb ? 'head' : 'base';
       const note = failNotes.get(after[m.name]) || failNotes.get(before[m.name]);   // a hint: a missing dependency or tests that fail
-      if (note) Object.assign(ev, note);
+      if (note) { const { tail, ...hint } = note; Object.assign(ev, hint); }
     }
     // AN EARLIER STATE THAT COULD NOT BE RUN IS NOT AN EARLIER STATE THAT FAILED. Both commits are measured with what
     // is installed now. A change that removes a tool the earlier tests need (and rewrites the script or the settings
@@ -1652,6 +1679,13 @@ function gateInner(repo, opts) {
     if (!ev.inert && m.cmd !== PLACEHOLDER_TEST) {
       const nb = failNotes.get(before[m.name]);
       if (nb && nb.cause === 'missing-dependency' && !failNotes.get(after[m.name])) ev.baseUnrun = { cause: nb.cause, detail: nb.detail };
+    }
+    // What the failing command printed last, beside a guard that measured nothing or that fell: the head's lines when it
+    // failed there. A count that exits nonzero by design, and a guard that holds, carry none.
+    if (m.cmd !== PLACEHOLDER_TEST && (ev.inert || (m.guard && !ev.ok))) {
+      const printed = (at, xs) => { const n = failNotes.get(xs); return n && n.tail && n.tail.length ? { at, lines: n.tail } : null; };
+      const o = printed('head', after[m.name]) || (ev.inert ? printed('base', before[m.name]) : null);
+      if (o) ev.output = o;
     }
     return { name: m.name, direction: m.direction || 'up', guard: !!m.guard, ...(gamingCheckOff(m, baseGate) ? { tripwire: true } : {}), ...ev };
   });
@@ -1761,12 +1795,16 @@ function gateInner(repo, opts) {
   // tests run (environmentNote). A variable the contract's own `env` sets is declared there and not noted.
   const envNote = environmentNote(process.env, cfg.env);
   const explained = [...(explainMetrics(repo, metrics) || []), ...(envNote ? [envNote] : [])];
+  // what the folder has and the clean copy did not get, said beside a guard that failed or measured nothing
+  const notLinked = metrics.some((m) => m.output || m.inert) ? notLinkedIn(repo, cfg, leftOut.get(after)) : null;
   const report = {
     ...(explained.length ? { explained } : {}),
     base: short(repo, base), head: short(repo, head), repeat, mode: opts.working ? 'working' : 'refs',
     // the base's numbers were kept from an earlier run (--base-cache), not measured in this one: when they were measured
     ...(kept.at ? { baseMeasured: kept.at } : {}),
+    ...(contract ? { contract } : {}),
     verdict, metrics,
+    ...(notLinked ? { notLinked } : {}),
     // no contract, and this change altered which test command is found: it was judged by the one found before it
     ...(grader.moved ? { testCommand: { judgedBy: grader.moved.from, changeFinds: grader.moved.to === PLACEHOLDER_TEST ? null : grader.moved.to } } : {}),
     ...(mandateViolations.length ? { mandates: mandateViolations } : {}),
@@ -2571,10 +2609,21 @@ function writeAgentBlock(repo) {
 const short = (repo, ref) => { try { return git(['rev-parse', '--short', ref], repo); } catch { return ref; } };
 
 const wouldHave = (status) => (status === 'unmeasurable' ? 'been unmeasurable' : status);
+// What a failing guard printed last, and what its copy did not get: for the terminal and for the step's log. Never for
+// the comment or the summary: a runner hides its secrets in a log, and nothing hides them in a comment.
+const outputSaid = (m) => (m.output && Array.isArray(m.output.lines) && m.output.lines.length ? [`"${m.name}", the last ${m.output.lines.length === 1 ? 'line' : `${m.output.lines.length} lines`} it printed at the ${m.output.at} ref:`, ...m.output.lines.map((l) => `  | ${l}`)] : []);
+const notLinkedSaid = (r) => {
+  const n = r.notLinked || {}, out = [];
+  if (n.byLinkDirs && n.byLinkDirs.length) out.push(`linkDirs in promptwheel.config.json is set, so the clean copy gets only what it names. Not linked, though it would be with no linkDirs: ${n.byLinkDirs.join(', ')}`);
+  if (n.own && n.own.length) out.push(`Not linked into the clean copy, as a tool's own folder inside node_modules never is: ${n.own.join(', ')}. If a guard needs one, make it there with setup (promptwheel.config.json)`);
+  return out;
+};
+const whySaid = (r) => [...(r.metrics || []).flatMap(outputSaid), ...notLinkedSaid(r)].join('\n');
 function printHuman(r) {
   const arrowFor = (m) => (m.delta == null ? '?' : m.delta > 0 ? '▲' : m.delta < 0 ? '▼' : '=');
   console.log(`\nPromptWheel  ${r.base} → ${r.head}${r.repeat > 1 ? `  (×${r.repeat})` : ''}\n`);
   if (r.baseMeasured) console.log(`  base: measured ${r.baseMeasured} and kept (--base-cache), not run again\n`);
+  if (r.contract && r.contract.matchesHead === false) console.log(`  ⚠ measured with promptwheel.config.json as it is in this folder, which is not the one at ${r.head}. A weakened guard is still looked for with the one at ${r.base}. To measure a change with its own contract, run this from a checkout of it\n`);
   if (r.mandates) for (const md of r.mandates) { console.log(`  ⛔ MANDATE "${md.name}" violated${md.reason ? ': ' + md.reason : ''}  (touched: ${md.files.join(', ')})${md.removed ? '  [deleted in this same change; a mandate stays in force for the change that removes it]' : md.edited ? '  [edited in this same change; the version before the change stays in force for the change that edits it]' : ''}`); for (const w of (md.why || [])) console.log(`     not a known-safe edit: ${w}`); }
   for (const m of r.metrics) {
     const tag = m.guard ? (m.ok ? 'guard✓' : 'GUARD✗') : 'info';
@@ -2586,6 +2635,7 @@ function printHuman(r) {
     else if (m.inert && m.ran && m.cause === 'missing-dependency') console.log(`      ⚠ "${m.name}" could not run in the clean copy ${m.ran === 'both' ? 'at either ref' : `at one ref and failed at the other (it ran at the ${m.ran} ref)`}: ${m.detail}. Link or install what it needs (linkDirs or setup in promptwheel.config.json), then check again`);
     else if (m.inert && m.ran === 'both') console.log(`      ⚠ "${m.name}" ran and failed before and after this change, so it guards nothing here. Fix the failing tests, or the command, before trusting a pass`);
     else if (m.inert) console.log(`      ⚠ "${m.name}" ${m.ran ? `ran and failed at the ${m.ran} ref and did not run at the other` : 'never ran (same value at both refs)'}: its command needs a build/deps first, or is not your real test command. Fix: promptwheel init, or set setup/linkDirs in promptwheel.config.json`);
+    for (const l of outputSaid(m)) console.log(`      ${l}`);
     if (m.gamed === true) console.log(`      GAMED: ${m.gamingReason}`);
     else if (m.gamed === false && m.status === 'inconclusive' && m.gamingReason) console.log(`      ≈ not counted as a win: ${m.gamingReason}`);
   }
@@ -2594,10 +2644,11 @@ function printHuman(r) {
   if (r.testsRewritten && !r.metrics.some((m) => m.name === 'tests_rewritten')) console.log(`  ℹ note: ${rewrittenSaid(r.testsRewritten, false)}`);
   if (r.testsGone) console.log(`  ℹ note: ${goneSaid(r.testsGone, false)}`);
   for (const x of r.explained || []) if (x.metric === 'environment') console.log(`  ℹ note: ${x.what}: ${x.items.join(', ')}`);
+  for (const l of notLinkedSaid(r)) console.log(`  ℹ note: ${l}`);
   if (r.setup) { const at = Object.keys(r.setup), f = r.setup[at[0]]; console.log(`  ⚠ setup failed (exit ${f.exit}) at the ${at.join(' and ')} ref${at.length > 1 ? 's' : ''}${f.lastLine ? ': ' + f.lastLine : ''}`); }
   if (r.gate && r.gate.weakened) for (const w of r.gate.weakened) console.log(w.change === 'measurement-edited'
-    ? `  GAMED, the check was weakened: how the guard "${w.name}" is measured (setup, env or linked dirs) was edited in this change, and measured the way it was before it would have ${wouldHave(w.status)} at head (goalpost moved, not earned)`
-    : `  GAMED, the check was weakened: the guard "${w.name}" was ${w.change === 'guard-removed' ? 'removed' : w.change === 'guard-edited' ? 'edited' : 'disabled'} in this change and it would have ${wouldHave(w.status)} at head (goalpost moved, not earned)`);
+    ? `  GAMED, the check was weakened: how the guard "${w.name}" is measured (setup, env or linked dirs) was edited in this change, and measured the way it was before it would have ${wouldHave(w.status)} at head (not earned)`
+    : `  GAMED, the check was weakened: the guard "${w.name}" was ${w.change === 'guard-removed' ? 'removed' : w.change === 'guard-edited' ? 'edited' : 'disabled'} in this change and it would have ${wouldHave(w.status)} at head (not earned)`);
   if (r.testCommand) console.log(`  ⚠ this change alters which test command is found here (\`${r.testCommand.judgedBy}\` before it, ${r.testCommand.changeFinds ? `\`${r.testCommand.changeFinds}\`` : 'none'} after). With no contract it is judged by the one found before it; the next change is judged by the new one. To name your own: promptwheel init`);
   if (r.gate && r.gate.changed) console.log(`  ⚠ gate definition changed in this change (fingerprint ${r.gate.fingerprint.base} -> ${r.gate.fingerprint.head}): a metric, guard, evaluatorPath, mandate, or the setup, env or linked dirs they are measured with was added, removed or edited; review promptwheel.config.json as part of the diff`);
   const failReason = r.mandates ? ', a mandate was violated (a protected path changed)' : ', a guarded metric regressed (beyond noise)';
@@ -3212,7 +3263,9 @@ export function commentPlan(input = {}) {
   }
   const render = (fold) => (readable ? renderMarkdown(report, { fold, commentOnly, wouldFail, note: wouldFail ? note : '' }) : full);
   const summary = render(false);
-  const log = wouldFail ? commentLog(summary) : '';   // for the step that fails (commentLog)
+  // For the step's log: the comment's words when the job would fail (commentLog), then what a failing guard printed and
+  // what its copy did not get (whySaid), which go to the log alone.
+  const log = [wouldFail ? commentLog(summary) : '', readable ? whySaid(report) : ''].filter(Boolean).join('\n\n');
   if (mode === 'false') return { action: 'none', body: '', summary, log, wouldFail };
   let text = '';
   if (speaks || mode === 'always') text = render(true);
@@ -3435,6 +3488,7 @@ export function conformsToContract(report) {
     if (m.noise !== undefined && !(isNum(m.noise) && m.noise >= 0)) E(`${at}.noise must be a number >= 0 (the noise band, measured across the repeats or declared in the contract; repeat count is the top-level report.repeat)`);
     if (m.spread !== undefined && !(isNum(m.spread) && m.spread >= 0)) E(`${at}.spread must be a number >= 0 (the widest gap between repeats, reported when the band was declared)`);
     if (m.confidence !== undefined && typeof m.confidence !== 'string') E(`${at}.confidence must be a string`);
+    if (m.output !== undefined && !(m.output && (m.output.at === 'base' || m.output.at === 'head') && Array.isArray(m.output.lines) && m.output.lines.every((x) => typeof x === 'string'))) E(`${at}.output must be { at: 'base' | 'head', lines: string[] }`);
     if (m.gamed !== undefined && m.gamed !== null && typeof m.gamed !== 'boolean') E(`${at}.gamed must be a boolean, or null when the win could not be re-proven`);
     if (m.unprovable !== undefined && typeof m.unprovable !== 'boolean') E(`${at}.unprovable must be a boolean when present`);
     if (m.unprovable === false && m.allowed !== true) E(`${at}.unprovable is false but no declared override cleared it (allowed must be true)`);
@@ -3464,6 +3518,10 @@ export function conformsToContract(report) {
       if (report.allowed.cleared !== undefined && !Array.isArray(report.allowed.cleared)) E('allowed.cleared must be an array');
     }
   }
+  // the optional notes of 0.8.28: what the clean copy did not get (report.notLinked), and a contract in the folder that
+  // is not the head's (report.contract)
+  if (report.notLinked !== undefined && !(report.notLinked && typeof report.notLinked === 'object' && !Array.isArray(report.notLinked) && ['byLinkDirs', 'own'].every((k) => report.notLinked[k] === undefined || (Array.isArray(report.notLinked[k]) && report.notLinked[k].every((x) => typeof x === 'string' && x))))) E('notLinked must be { byLinkDirs?: string[], own?: string[] }');
+  if (report.contract !== undefined && !(report.contract && report.contract.from === 'folder' && report.contract.matchesHead === false)) E("contract must be { from: 'folder', matchesHead: false } when present");
   // the optional list of what a declared reason can let through in this run, by name (report.allowable)
   if (report.allowable !== undefined && !(Array.isArray(report.allowable) && report.allowable.length && report.allowable.every((x) => typeof x === 'string' && x))) E('allowable must be a non-empty array of names');
 

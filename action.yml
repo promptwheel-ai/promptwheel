@@ -121,8 +121,12 @@ runs:
         INCONCLUSIVE: ${{ inputs.inconclusive }}
         COMMENT_ONLY: ${{ inputs.comment-only }}
       run: |
+        # say: the step's log, printed with the runner's commands stopped (why, below)
+        say(){ local tok; tok="sawbuck$( (od -An -N16 -tx1 /dev/urandom | tr -d ' \n') 2>/dev/null || true)$(date +%s%N)$RANDOM"; echo "::stop-commands::$tok"; cat "$RUNNER_TEMP/promptwheel.log" 2>/dev/null || true; echo "::$tok::"; }
         if [ "$GATE_EXIT" = 3 ] && [ "$INCONCLUSIVE" = pass ]; then
           echo "::warning::Sawbuck could not measure your tests here, so nothing was proved. Protected paths were still checked."
+          # what the guard printed last and which folders its clean copy did not get (0.8.28): the way to a check that measures
+          if [ -s "$RUNNER_TEMP/promptwheel.log" ]; then say; fi
           exit 0
         fi
         # What the comment says, in this step's own log, where an agent that works on a failed check reads (gh run view
@@ -131,7 +135,6 @@ runs:
         # The step runs under bash -e: a missing log (pr-comment stopped before it wrote one) must not change the exit.
         # The log names files and tests as git allows them, a line break included, so it is printed with the runner's
         # commands stopped: a line in it that begins with :: is text, not a command (second read of 0.2.8).
-        say(){ local tok; tok="sawbuck$( (od -An -N16 -tx1 /dev/urandom | tr -d ' \n') 2>/dev/null || true)$(date +%s%N)$RANDOM"; echo "::stop-commands::$tok"; cat "$RUNNER_TEMP/promptwheel.log" 2>/dev/null || true; echo "::$tok::"; }
         esc(){ local m; m=$(head -n 12 "$RUNNER_TEMP/promptwheel.log" 2>/dev/null); m=${m//'%'/'%25'}; m=${m//$'\r'/'%0D'}; m=${m//$'\n'/'%0A'}; printf '%s' "${m:-exit $GATE_EXIT}"; }
         if [ "$COMMENT_ONLY" = true ]; then
           if [ "$GATE_EXIT" != 0 ]; then
