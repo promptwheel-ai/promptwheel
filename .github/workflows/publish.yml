@@ -21,8 +21,9 @@ jobs:
           registry-url: "https://registry.npmjs.org"
       - name: The tag is the version in package.json
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
-      - name: Test
-        run: npm test --if-present
+      # No tests in this job: CI ran them on this commit, and the release lane reads that run before it pushes the tag.
+      # A test here ran with another Node and a registry-url than CI's, so its first run came after the tag, where a
+      # failure cannot be mended (sawbuck 0.4.0 was tagged and never published that way, 2026-12-13).
       # Published directly: the owner chose (2026-12-07) to release lane tools without a second approval at npmjs.com.
       # The release lane's automatic checks gate the tag (the preflight with CI and Sawbuck, a rehearsal, no new install
       # scripts or dependencies, no secrets, a settle window, the owner's hold), and npm still takes only this workflow's
