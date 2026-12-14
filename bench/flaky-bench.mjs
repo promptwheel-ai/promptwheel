@@ -60,7 +60,7 @@ for (const c of CASES) {
   const truthSet = new Set(c.truth);
   const ok = c.truth.every((t) => detected.includes(t)) && (c.truth.length > 0) === (rep.verdict === 'FLAKY' || rep.baseUnstable);
   if (ok) correct++;
-  console.log(c.name.padEnd(38), (c.truth.join(',') || '—').padEnd(8), (detected.join(',') || '—').padEnd(14), String(rep.score).padStart(3), '  ' + rep.verdict + (ok ? '' : '   ✗ MISS'));
+  console.log(c.name.padEnd(38), (c.truth.join(',') || '-').padEnd(8), (detected.join(',') || '-').padEnd(14), String(rep.score).padStart(3), '  ' + rep.verdict + (ok ? '' : '   ✗ MISS'));
   rmSync(d, { recursive: true, force: true });
 }
 console.log(`\n${correct}/${CASES.length} fixtures correctly attributed`);

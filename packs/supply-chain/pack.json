@@ -1,0 +1,76 @@
+{
+  "$comment": "PromptWheel supply-chain guard-pack. Install it with `promptwheel init --preset supply-chain`: that copies the pack to .promptwheel/packs/supply-chain/, writes these metrics into promptwheel.config.json with their commands pointed at the copy, and writes the mandates. The commands in this file run packs/supply-chain/..., which exists only in the PromptWheel repository itself, so `extends` on this file (here or on the copy under .promptwheel/packs/) reads every metric as unmeasurable, and the gate fails, in any other repository. Seven counts the gate holds: a rise fails the gate unless a person gives a reason with `--allow \"<reason>\"` (a commit trailer does not count), which is recorded in report.allowed. gamingCheck is false because these numbers legitimately live in config files (package.json, lockfiles), which the source-only re-run reverts.",
+  "metrics": [
+    {
+      "$comment": "install-time script entries (preinstall, install, postinstall, prepare, prepublish, prepublishOnly, postpack) across every package.json: the step a supply-chain attack needs inside your repo",
+      "name": "lifecycle_scripts",
+      "cmd": "node packs/supply-chain/scan.mjs lifecycle .",
+      "extract": "number",
+      "direction": "down",
+      "guard": true,
+      "gamingCheck": false,
+      "allowable": "flag"
+    },
+    {
+      "$comment": "dependency entries across every package.json: a new package needs a recorded reason, so every addition leaves an audit line",
+      "name": "dependency_entries",
+      "cmd": "node packs/supply-chain/scan.mjs deps .",
+      "extract": "number",
+      "direction": "down",
+      "guard": true,
+      "gamingCheck": false,
+      "allowable": "flag"
+    },
+    {
+      "$comment": "lockfile entries resolved from outside the npm registry (git, ssh, http, another host's tarball, file:) plus registry entries with no integrity hash: where a package really comes from",
+      "name": "lock_nonregistry_sources",
+      "cmd": "node packs/supply-chain/scan.mjs lock-sources .",
+      "extract": "number",
+      "direction": "down",
+      "guard": true,
+      "gamingCheck": false,
+      "allowable": "flag"
+    },
+    {
+      "$comment": "code run from a floating reference: an action not pinned by SHA, npx or dlx with no exact version, a global install with no exact version, a remote script piped to a shell. Must not rise.",
+      "name": "unpinned_execution",
+      "cmd": "node packs/supply-chain/scan.mjs unpinned .",
+      "extract": "number",
+      "direction": "down",
+      "guard": true,
+      "gamingCheck": false,
+      "allowable": "flag"
+    },
+    {
+      "$comment": "install protections missing at the repo root: install scripts not disabled, no release-age cooldown. Must not rise.",
+      "name": "install_policy_gaps",
+      "cmd": "node packs/supply-chain/scan.mjs policy .",
+      "extract": "number",
+      "direction": "down",
+      "guard": true,
+      "gamingCheck": false,
+      "allowable": "flag"
+    },
+    {
+      "$comment": "structural items the tree has that promptwheel.lock.json does not. Must not rise.",
+      "name": "lock_drift",
+      "cmd": "node packs/supply-chain/lock.mjs drift .",
+      "extract": "number",
+      "direction": "down",
+      "guard": true,
+      "gamingCheck": false,
+      "allowable": "flag"
+    },
+    {
+      "$comment": "a fingerprint of the resolved dependency tree, compared base to head: a new version under an old name is how a worm arrives. Any change needs a reason.",
+      "name": "pins_changed",
+      "cmd": "node packs/supply-chain/lock.mjs pins .",
+      "extract": "number",
+      "direction": "down",
+      "guard": true,
+      "gamingCheck": false,
+      "allowable": "flag",
+      "exact": true
+    }
+  ]
+}

@@ -1,22 +1,59 @@
 {
   "name": "promptwheel",
-  "version": "0.4.2",
-  "description": "Add a referee to your coding loop — a deterministic, zero-LLM CLI that checks every change earned its win: it re-proves the result from the agent's source edits alone, so a green that came from editing the test reads GAMED. Runs in CI or a Claude Code hook.",
+  "version": "0.8.28",
+  "description": "The check engine inside Sawbuck. To check your agent's work, install sawbuck: npx -y sawbuck contract. This package stays for the engine's pins, its library API and its GitHub Action.",
   "type": "module",
   "bin": {
-    "promptwheel": "bin/promptwheel.mjs",
-    "pw": "bin/promptwheel.mjs"
+    "promptwheel": "bin/promptwheel.mjs"
   },
-  "files": ["bin"],
-  "engines": { "node": ">=18" },
+  "types": "./bin/promptwheel.d.ts",
+  "exports": {
+    ".": {
+      "types": "./bin/promptwheel.d.ts",
+      "default": "./bin/promptwheel.mjs"
+    },
+    "./bin/promptwheel.mjs": "./bin/promptwheel.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin",
+    "packs",
+    "INTEGRATE.md",
+    "examples/improve-loop/improve.mjs",
+    "examples/improve-loop/wall.mjs",
+    "examples/improve-loop/run.mjs",
+    "examples/improve-loop/report.mjs"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "gate": "node bin/promptwheel.mjs run",
     "test": "node --test"
   },
-  "repository": { "type": "git", "url": "git+https://github.com/promptwheel-ai/promptwheel.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/promptwheel-ai/promptwheel.git"
+  },
   "homepage": "https://github.com/promptwheel-ai/promptwheel#readme",
-  "bugs": { "url": "https://github.com/promptwheel-ai/promptwheel/issues" },
-  "author": "Matthew Owens",
-  "license": "MIT",
-  "keywords": ["agent", "ci", "regression", "metrics", "verification", "ai-coding", "outcome", "evals", "loop", "promptwheel", "reward-hacking", "detect-gaming", "reward-hack-detection"]
+  "bugs": {
+    "url": "https://github.com/promptwheel-ai/promptwheel/issues"
+  },
+  "author": "CodeWheel",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agent",
+    "ci",
+    "regression",
+    "metrics",
+    "verification",
+    "ai-coding",
+    "outcome",
+    "evals",
+    "loop",
+    "promptwheel",
+    "reward-hacking",
+    "detect-gaming",
+    "reward-hack-detection"
+  ]
 }
