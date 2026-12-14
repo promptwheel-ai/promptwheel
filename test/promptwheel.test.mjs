@@ -6197,3 +6197,17 @@ test('the same command inside a longer limit is measured, and a command that fai
   const fm = JSON.parse(f.out).metrics.find((x) => x.name === 'tests_pass');
   assert.equal(fm.cause, 'failing'); assert.equal(fm.limitSec, undefined); assert.doesNotMatch(fh.out, /time limit/);
 });
+test('stopped at its limit at one ref and failing at the other: the line names the ref that was stopped', () => {
+  const mk = (baseSh, headSh) => {
+    const { d, put } = repo28({ linkNodeModules: false, metrics: [{ ...SLOW, cmd: 'sh run.sh', timeoutSec: 1 }] });
+    put('run.sh', baseSh); commitAll(d, 'base'); put('run.sh', headSh); commitAll(d, 'head');
+    const human = run28(d), json = run28(d, '--json'); rmSync(d, { recursive: true, force: true });
+    return { out: human.out, m: JSON.parse(json.out).metrics.find((x) => x.name === 'tests_pass') };
+  };
+  const a = mk('sleep 2\n', 'exit 1\n');   // the base is stopped, the head runs and fails
+  assert.equal(a.m.inert, true, a.out); assert.equal(a.m.ran, 'head'); assert.equal(a.m.cause, 'timed-out'); assert.equal(a.m.limitSec, 1);
+  assert.match(a.out, /"tests_pass" was stopped at its time limit \(1 s\) before it finished, at the base ref \(it ran and failed at the head ref\), so it measured nothing here/);
+  const b = mk('exit 1\n', 'sleep 2\n');   // the head is stopped, the base ran and failed
+  assert.equal(b.m.inert, true, b.out); assert.equal(b.m.ran, 'base'); assert.equal(b.m.cause, 'timed-out');
+  assert.match(b.out, /"tests_pass" was stopped at its time limit \(1 s\) before it finished, at the head ref \(it ran and failed at the base ref\), so it measured nothing here/);
+});
