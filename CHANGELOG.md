@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.1 (2026-12-14): a command stopped at its time limit says so
+
+- **A guard stopped at its time limit says so, and names `timeoutSec`.** Each measured command may run for its metric's
+  `timeoutSec`, 300 seconds where it gives none. A command stopped there was read as tests that fail, and the check said
+  it "never ran (same value at both refs): its command needs a build/deps first, or is not your real test command",
+  which sends a person to the wrong fix. Now the check says the command was stopped at its limit, at which ref, and
+  that `timeoutSec` on the metric raises it. In `--json` the metric carries `"cause": "timed-out"` and `limitSec`, and
+  the pull request comment's table says "stopped at its time limit" where it said "never passes". Found on a suite
+  that takes 13 minutes: its check read 0 before and 0 after on every run.
+- **The README lists `timeoutSec`** with a metric's other fields. A suite that takes longer than five minutes needs it.
+- Not changed: a command stopped at one ref that passed at the other still reads as a move of the metric.
+
 ## 0.9.0 (2026-12-13): flaky, where a test suite's noise comes from
 
 - **New: `promptwheel flaky`**, noise-source attribution for the reward signal. It re-runs the test command in a
