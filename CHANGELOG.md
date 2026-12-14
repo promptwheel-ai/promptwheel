@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 (unreleased): flaky
+## 0.9.0 (2026-12-13): flaky, where a test suite's noise comes from
 
 - **New: `promptwheel flaky`**, noise-source attribution for the reward signal. It re-runs the test command in a
   throwaway worktree across the four classic causes of "passes locally, fails in CI": seed (20), order (25), time/TZ
