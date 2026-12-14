@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.0 (unreleased): flaky
+
+- **New: `promptwheel flaky`**, noise-source attribution for the reward signal. It re-runs the test command in a
+  throwaway worktree across the four classic causes of "passes locally, fails in CI": seed (20), order (25), time/TZ
+  (25) and db-isolation (20, config-only), plus base-instability (30), and gives a weighted 0 to 100 flakiness score
+  with a fix for each axis. Axes the test runner can't express are skipped and reported, never guessed. When the suite
+  is unstable at rest, axis flips are declared unattributable (fix the base first) instead of being scored. Probes strip
+  `NODE_TEST_CONTEXT` so a nested `node --test` cannot false-green. It reads the contract as `run` does, and with none,
+  the test command `run` would find.
+- **A verdict needs something measured.** A flip must repeat before it is put on an axis: one that does not repeat is
+  the suite flipping at rest, and scores as that. A probe that never ran (no such command, a timeout), or whose changed
+  command the runner refused (an option it does not take, a plugin that is not installed), is reported as could not
+  run and never counted as a flip. A test command that never ran at rest, or a suite that is red on every run and
+  under every condition tried, reads INCONCLUSIVE, not STABLE; a red suite that one variant turns green is still
+  attributed. The contract's `flaky` values are checked like the flags.
+- Exit 0 stable, 1 flaky, 3 inconclusive, 64 for a usage or contract error (an unknown flag or axis, a value that is
+  no number, variants that are no list, or no test command found). Labeled benchmark: `bench/flaky-bench.mjs` (6 of 6 fixture classes correctly attributed).
+  Weights and remediation mapping descend from the harmonic_belt lineage (2025).
+
 ## 0.8.28 (2026-12-12): a guard that fails in the clean copy says why
 
 From site-review's notes: a check that read "ran and failed before and after this change" on every pull request of a

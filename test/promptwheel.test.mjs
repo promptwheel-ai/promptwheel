@@ -1789,6 +1789,199 @@ test('preset no-ai-tells: writes an em_dashes guard that regresses when an em-da
   rmSync(d, { recursive: true, force: true });
 });
 
+// ---------------------------------------------------------------- unit: flaky
+import { detectFlakyFramework, flakyAxisVariants, flakyScore, FLAKY_WEIGHTS } from '../bin/promptwheel.mjs';
+
+test('flaky: framework detection', () => {
+  assert.equal(detectFlakyFramework('npx vitest run'), 'vitest');
+  assert.equal(detectFlakyFramework('npx jest --ci'), 'jest');
+  assert.equal(detectFlakyFramework('bundle exec rspec'), 'rspec');
+  assert.equal(detectFlakyFramework('pytest -q tests/'), 'pytest');
+  assert.equal(detectFlakyFramework('node --test'), 'node');
+  assert.equal(detectFlakyFramework('make check'), 'unknown');
+});
+
+test('flaky: axis variants: time is env-based, seed is per-framework, unsupported → null', () => {
+  const time = flakyAxisVariants('time', 'unknown', 'make check');
+  assert.equal(time.length, 3);
+  assert.ok(time.every((v) => v.env && v.env.TZ));
+  const seedV = flakyAxisVariants('seed', 'vitest', 'npx vitest run');
+  assert.ok(seedV.every((v) => v.cmd.includes('--sequence.seed=')));
+  const seedFallback = flakyAxisVariants('seed', 'node', 'node --test');
+  assert.ok(seedFallback.every((v) => v.env && v.env.PW_SEED));
+  assert.equal(flakyAxisVariants('order', 'node', 'node --test'), null);
+  assert.equal(flakyAxisVariants('db', 'rspec', 'bundle exec rspec'), null);
+});
+
+test('flaky: score = harmonic_belt weights, base instability 30, clamped at 100', () => {
+  assert.equal(flakyScore([], false), 0);
+  assert.equal(flakyScore(['time'], false), 25);
+  assert.equal(flakyScore(['seed'], false), 20);
+  assert.equal(flakyScore([], true), 30);
+  assert.equal(flakyScore(['seed', 'order', 'time', 'db'], false), 90);
+  assert.equal(flakyScore(['seed', 'order', 'time', 'db'], true), 30); // unstable base → axis flips unattributable
+  assert.equal(Object.values(FLAKY_WEIGHTS).reduce((a, b) => a + b, 0), 90);
+});
+
+// -------------------------------------------------------- integration: flaky
+function flakyRepo(testFiles, config) {
+  const d = mkdtempSync(join(tmpdir(), 'pw-flaky-'));
+  const g = (a) => execFileSync('git', a, { cwd: d });
+  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(d, '.gitignore'), '.promptwheel/\nstate.tmp\n');
+  writeFileSync(join(d, 'promptwheel.config.json'), JSON.stringify(config));
+  for (const [name, body] of Object.entries(testFiles)) writeFileSync(join(d, name), body);
+  commitAll(d, 'base');
+  return d;
+}
+// (named apart from the CommonJS NODE_TEST main's tests declare further down)
+const FLAKY_NODE_TEST = (body) => `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n${body}\n`;
+
+test('flaky: stable suite → STABLE, score 0, order/db reported skipped', () => {
+  const d = flakyRepo(
+    { 'ok.test.mjs': FLAKY_NODE_TEST(`test('ok', () => assert.ok(true));`) },
+    { linkNodeModules: false, env: { TZ: 'UTC' },
+      metrics: [{ name: 'tests_pass', cmd: 'node --test ok.test.mjs', direction: 'pass', extract: 'exit', guard: true }] });
+  const r = pw(d, ['flaky', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 0);
+  assert.equal(rep.verdict, 'STABLE'); assert.equal(rep.score, 0); assert.equal(rep.baseUnstable, false);
+  assert.ok(rep.skipped.some((s) => s.axis === 'order'));
+  assert.ok(rep.skipped.some((s) => s.axis === 'db'));
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: TZ-dependent test flips the time axis (score 25, exit 1, fix suggested)', () => {
+  const d = flakyRepo(
+    { 'tz.test.mjs': FLAKY_NODE_TEST(`test('tz', () => { const t = 1750000000000; assert.equal(new Date(t).getHours(), new Date(t).getUTCHours()); });`) },
+    { linkNodeModules: false, env: { TZ: 'UTC' },
+      metrics: [{ name: 'tests_pass', cmd: 'node --test tz.test.mjs', direction: 'pass', extract: 'exit', guard: true }] });
+  const r = pw(d, ['flaky', '--axes', 'time', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 1);
+  assert.deepEqual(rep.flipped, ['time']); assert.equal(rep.score, 25); assert.equal(rep.verdict, 'FLAKY');
+  assert.equal(rep.baseOutcome, 'pass');
+  assert.ok(rep.axes.time.probes.some((p) => p.label === 'TZ=UTC' && !p.flip));
+  assert.ok(rep.fixes.some((f) => f.axis === 'time'));
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: seed dependence via PW_SEED env fallback flips the seed axis', () => {
+  const d = flakyRepo(
+    { 'seed.test.mjs': FLAKY_NODE_TEST(`test('seed', () => assert.notEqual(process.env.PW_SEED, '1337'));`) },
+    { linkNodeModules: false,
+      metrics: [{ name: 'tests_pass', cmd: 'node --test seed.test.mjs', direction: 'pass', extract: 'exit', guard: true }] });
+  const r = pw(d, ['flaky', '--axes', 'seed', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 1);
+  assert.deepEqual(rep.flipped, ['seed']); assert.equal(rep.score, 20);
+  const flips = rep.axes.seed.probes.filter((p) => p.flip);
+  assert.equal(flips.length, 1); assert.match(flips[0].label, /1337/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: order dependence flips via config-provided variants', () => {
+  // plain sequential node scripts: argv order IS execution order (node --test sorts files itself,
+  // so it cannot express this axis, which is exactly why the axis is config-only for node)
+  const d = flakyRepo(
+    { 'a.mjs': `import { writeFileSync } from 'node:fs'; writeFileSync('state.tmp', 'x');`,
+      'b.mjs': `import { existsSync } from 'node:fs'; process.exit(existsSync('state.tmp') ? 0 : 1);` },
+    { linkNodeModules: false,
+      metrics: [{ name: 'tests_pass', cmd: 'rm -f state.tmp && node a.mjs && node b.mjs', direction: 'pass', extract: 'exit', guard: true }],
+      flaky: { axes: { order: { variants: [{ label: 'reversed file order', cmd: 'rm -f state.tmp && node b.mjs && node a.mjs' }] } } } });
+  const r = pw(d, ['flaky', '--axes', 'order', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 1);
+  assert.deepEqual(rep.flipped, ['order']); assert.equal(rep.score, 25);
+  assert.ok(rep.fixes.some((f) => f.axis === 'order'));
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: --cmd works without any config file', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-flaky-nocfg-'));
+  const g = (a) => execFileSync('git', a, { cwd: d });
+  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(d, 'ok.test.mjs'), FLAKY_NODE_TEST(`test('ok', () => assert.ok(true));`));
+  commitAll(d, 'base');
+  const r = pw(d, ['flaky', '--cmd', 'node --test ok.test.mjs', '--axes', 'seed', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 0); assert.equal(rep.verdict, 'STABLE');
+  rmSync(d, { recursive: true, force: true });
+});
+
+// A verdict needs something measured. Each of these read STABLE or FLAKY before, with nothing behind it.
+const FLAKY_OK = { 'ok.test.mjs': FLAKY_NODE_TEST(`test('ok', () => assert.ok(true));`) };
+const FLAKY_PASS = { name: 'tests_pass', cmd: 'node --test ok.test.mjs', direction: 'pass', extract: 'exit', guard: true };
+
+test('flaky: a test command that never ran is INCONCLUSIVE (exit 3), never STABLE', () => {
+  const d = flakyRepo(FLAKY_OK, { linkNodeModules: false, metrics: [FLAKY_PASS] });
+  const r = pw(d, ['flaky', '--cmd', 'no-such-runner-pw-xyz --test', '--json']);
+  const rep = JSON.parse(r.out.slice(r.out.indexOf('{')));
+  assert.equal(r.code, 3);
+  assert.equal(rep.verdict, 'INCONCLUSIVE'); assert.equal(rep.baseOutcome, 'never ran');
+  assert.match(rep.reason, /never ran/);
+  assert.deepEqual(rep.axes, {}); assert.deepEqual(rep.fixes, []);
+  assert.equal(rep.skipped.length, 4);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: a suite red on every run with no flip is INCONCLUSIVE, and a red suite one variant turns green is still attributed', () => {
+  const red = flakyRepo({ 'red.test.mjs': FLAKY_NODE_TEST(`test('red', () => assert.ok(false));`) },
+    { linkNodeModules: false, metrics: [{ ...FLAKY_PASS, cmd: 'node --test red.test.mjs' }] });
+  const r = pw(red, ['flaky', '--axes', 'seed,time', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 3);
+  assert.equal(rep.verdict, 'INCONCLUSIVE'); assert.equal(rep.baseOutcome, 'fail'); assert.match(rep.reason, /red suite/);
+  rmSync(red, { recursive: true, force: true });
+
+  const d = flakyRepo({ 'seed.test.mjs': FLAKY_NODE_TEST(`test('seed', () => assert.equal(process.env.PW_SEED, '1337'));`) },
+    { linkNodeModules: false, metrics: [{ ...FLAKY_PASS, cmd: 'node --test seed.test.mjs' }] });
+  const r2 = pw(d, ['flaky', '--axes', 'seed', '--json']);
+  const rep2 = JSON.parse(r2.out);
+  assert.equal(r2.code, 1);
+  assert.equal(rep2.baseOutcome, 'fail'); assert.deepEqual(rep2.flipped, ['seed']); assert.equal(rep2.verdict, 'FLAKY');
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: a variant the runner refuses is reported as could not run, never counted as a flip', () => {
+  // node says "bad option" and exits 9: the probe failed, and the tests were never asked
+  const d = flakyRepo(FLAKY_OK, { linkNodeModules: false, metrics: [FLAKY_PASS],
+    flaky: { axes: { order: { variants: [{ label: 'an option node does not take', cmd: 'node --no-such-option-pw-xyz --test ok.test.mjs' }] } } } });
+  const r = pw(d, ['flaky', '--axes', 'order', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 0);
+  assert.equal(rep.verdict, 'STABLE'); assert.deepEqual(rep.flipped, []); assert.equal(rep.score, 0);
+  const s = rep.skipped.find((x) => x.axis === 'order');
+  assert.ok(s, 'the axis is reported as skipped'); assert.match(s.reason, /could not run/); assert.match(s.reason, /bad option/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: a flip that does not repeat is the suite flipping at rest, not put on the axis', () => {
+  // the variant fails the first time it runs and passes after: nothing about "order" made it fail
+  const d = flakyRepo(FLAKY_OK, { linkNodeModules: false, metrics: [FLAKY_PASS],
+    flaky: { axes: { order: { variants: [{ label: 'fails once', cmd: 'if [ -f seen.tmp ]; then node --test ok.test.mjs; else touch seen.tmp; exit 1; fi' }] } } } });
+  const r = pw(d, ['flaky', '--axes', 'order', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 1);
+  assert.deepEqual(rep.flipped, []); assert.equal(rep.baseUnstable, true); assert.equal(rep.score, 30);
+  assert.deepEqual(rep.unrepeated, [{ axis: 'order', label: 'fails once' }]);
+  assert.deepEqual(rep.fixes.map((f) => f.axis), ['base']);
+  assert.equal(rep.axes.order.flipped, false);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: a contract value that is no number, or variants that are no list, is a usage error (64), never a verdict', () => {
+  for (const [flaky, said] of [[{ runs: 'many' }, /"runs"/], [{ runs: 1 }, /"runs"/], [{ threshold: 'high' }, /"threshold"/], [{ budget: -1 }, /"budget"/],
+    [{ timeoutSec: 0 }, /"timeoutSec"/], [{ axes: { order: { variants: 'reversed' } } }, /"variants"/], [{ axes: { order: { variants: [{ label: 'no command' }] } } }, /"variants"/],
+    [{ axes: { tmie: { variants: [{ label: 'x', env: { TZ: 'UTC' } }] } } }, /not an axis/]]) {
+    const d = flakyRepo(FLAKY_OK, { linkNodeModules: false, metrics: [FLAKY_PASS], flaky });
+    const r = pw(d, ['flaky', '--json']);
+    assert.equal(r.code, 64, `${JSON.stringify(flaky)} gave exit ${r.code}: ${r.out.slice(0, 200)}`);
+    assert.match(r.out, said);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 // ======================================================================================
 // Public library API + the Verified-Outcome Contract (INTEGRATE.md / CONTRACT.md)
 // ======================================================================================

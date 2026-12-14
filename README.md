@@ -260,6 +260,35 @@ to spend the next attempt). `backfill` fills the engine's record from past commi
 We do not say the loop gets better with use. That has a test, and the test has not been passed:
 [docs/LEARNING.md](docs/LEARNING.md).
 
+## Flaky tests: attribute the noise, don't just distrust it
+
+A referee is only as good as its signal, and test flakiness IS noise in the reward signal.
+`promptwheel flaky` re-runs your test command in a throwaway worktree across the four classic
+causes of "passes locally, fails in CI" and tells you which one flips the outcome:
+
+```
+promptwheel flaky                      # uses your config's pass-metric (or: --cmd "npx vitest run")
+
+  = seed   --sequence.seed=7            pass
+  ▲ time   TZ=Pacific/Kiritimati        fail   ← FLIP
+  · db     skipped: config-only (set flaky.axes.db.variants)
+
+  FLAKINESS SCORE: 25/100 → FLAKY
+  fix[time]: freeze time in tests, pin TZ (TZ=UTC) in CI, and add explicit midnight/DST-boundary cases
+```
+
+- **Axes**: seed (20) · order (25) · time/TZ (25) · db-isolation (20, config-only), weighted
+  0 to 100; static hints (`git grep`) pick which axes to probe first; `--budget SEC` caps the spend.
+- **Honest by construction**: axes your framework can't express are *skipped and reported*, never
+  guessed. A suite that's unstable **at rest** scores 30 with axis attribution declared
+  unreliable: fix the base first. Nested-runner false-greens are stripped (`NODE_TEST_CONTEXT`).
+- **A flip has to repeat** before it is put on an axis; one that doesn't is the suite flipping at rest.
+  A probe the runner refused (an option it doesn't take, a missing plugin) is reported as *could not
+  run*, never as a flip. A command that never ran, or a suite that is red on every run and under
+  every condition tried, reads **INCONCLUSIVE**, not stable.
+- Exit `0` stable · `1` flaky · `3` inconclusive · `64` usage or contract error. `--json` for loops/CI. Benchmark: `node bench/flaky-bench.mjs`
+  (6/6 labeled fixture classes attributed).
+
 
 ## Trust model
 

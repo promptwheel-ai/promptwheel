@@ -572,3 +572,16 @@ export declare function betaMean(improved: number, regressed: number): number;
 export declare function scoreKey(key: Pick<RecordKey, 'imp' | 'reg' | 'moved' | 'w' | 'effects'>, totalWeight: number): { p: number; move: number; lever: number; ucb: number; effect: number };
 /** The shell a contract's commands run in: Git for Windows' bash on Windows (found from `git --exec-path`), else undefined (the default shell). */
 export declare function contractShell(platform?: string): string | undefined;
+
+/** `promptwheel flaky`: the axes a suite's noise is put down to. */
+export type FlakyAxis = 'seed' | 'order' | 'time' | 'db';
+/** The test runner a command names, which decides how an axis can be varied. */
+export declare function detectFlakyFramework(cmd: string): 'vitest' | 'jest' | 'rspec' | 'pytest' | 'node' | 'unknown';
+/** How an axis is varied for a runner: `cmd` replaces the test command, `env` is laid over the environment. null when the runner cannot vary it (the axis is skipped and said). */
+export declare function flakyAxisVariants(axis: string, framework: string, cmd: string): Array<{ label: string; cmd?: string; env?: Record<string, string> }> | null;
+/** The 0 to 100 flakiness score: the weights of the axes that flipped, or the base's 30 alone when the suite flips at rest. */
+export declare function flakyScore(flippedAxes: ReadonlyArray<string>, baseUnstable: boolean): number;
+/** Each axis's weight in the score (seed 20, order 25, time 25, db 20). */
+export declare const FLAKY_WEIGHTS: Readonly<Record<FlakyAxis, number>>;
+/** The fix named for each axis that flipped, and for a base unstable at rest. */
+export declare const FLAKY_FIXES: Readonly<Record<FlakyAxis | 'base', string>>;

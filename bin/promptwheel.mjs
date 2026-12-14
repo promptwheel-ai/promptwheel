@@ -160,13 +160,13 @@ function resolveConfig(p, repo, seen) {
       const base = resolveConfig(bp, repo, seen);
       for (const m of base.metrics) byName.set(m.name, m);
       for (const md of (base.mandates || [])) if (md && md.name) mandatesByName.set(md.name, md);
-      for (const k of ['repeat', 'linkNodeModules', 'linkDirs', 'env', 'setup', 'gamingThreshold', 'evaluatorPaths', 'allowTrailer', 'allowFromAuthor', 'testRewrites']) if (base[k] !== undefined) scalars[k] = base[k];
+      for (const k of ['repeat', 'linkNodeModules', 'linkDirs', 'env', 'setup', 'gamingThreshold', 'evaluatorPaths', 'allowTrailer', 'allowFromAuthor', 'testRewrites', 'flaky']) if (base[k] !== undefined) scalars[k] = base[k];
     }
     for (const m of (cfg.metrics || [])) {
       byName.set(m.name, m);
     }
     for (const md of (cfg.mandates || [])) if (md && md.name) mandatesByName.set(md.name, md);
-    for (const k of ['repeat', 'linkNodeModules', 'linkDirs', 'env', 'setup', 'gamingThreshold', 'evaluatorPaths', 'allowTrailer', 'allowFromAuthor', 'testRewrites']) if (cfg[k] !== undefined) scalars[k] = cfg[k];
+    for (const k of ['repeat', 'linkNodeModules', 'linkDirs', 'env', 'setup', 'gamingThreshold', 'evaluatorPaths', 'allowTrailer', 'allowFromAuthor', 'testRewrites', 'flaky']) if (cfg[k] !== undefined) scalars[k] = cfg[k];
     return { ...scalars, metrics: [...byName.values()], mandates: [...mandatesByName.values()] };
   } finally {
     seen.delete(abs); // only ACTIVE ancestors are a cycle, a diamond (a base reached two ways) is fine
@@ -3307,9 +3307,249 @@ function parseArgs(argv) {
   return a;
 }
 
+// ---------------------------------------------------------------------------
+// flaky: noise-source attribution for the reward signal.
+//
+// Constitution #3 says never trust a delta inside the noise band. `flaky` is
+// the other half of that promise: find out WHERE the noise comes from. It
+// re-runs the test command in ONE throwaway worktree under deliberately varied
+// conditions (the four classic causes of "passes locally, fails in CI") and
+// reports which axis flips the outcome, with a weighted 0 to 100 score:
+//   seed   (20)  hidden dependence on randomness
+//   order  (25)  state leaking between tests
+//   time   (25)  timezone / date-boundary dependence
+//   db     (20)  reliance on transactional rollback (config-only axis)
+// plus base-instability (30): the suite flips with NO variation at all.
+// Weights descend from the harmonic_belt lineage (2025). Axes the framework
+// can't express (and unconfigured db) are SKIPPED and reported, never guessed.
+// ---------------------------------------------------------------------------
+const FLAKY_WEIGHTS = { seed: 20, order: 25, time: 25, db: 20 };
+const FLAKY_BASE_WEIGHT = 30;
+const FLAKY_HINTS = {
+  time: 'new Date\\(|Date\\.now|Time\\.(now|zone)|moment\\(|dayjs\\(|strftime|toLocale|getTimezoneOffset|DateTime\\.(now|utc|local)',
+  seed: 'Math\\.random|random\\.(random|choice|randint)|\\brand\\b|faker|Faker|shuffle\\(|sample\\(',
+  order: 'beforeAll\\(|before\\(:all\\)|globalThis\\.[A-Za-z_$]+ *=|setupFilesAfterEach',
+  db: 'rollback|use_transactional|DatabaseCleaner|TRUNCATE|transactional_fixtures',
+};
+const FLAKY_FIXES = {
+  base: 'unstable at rest: the suite flips with no variation (a race, a real network call, or sleep-based timing); fix this before trusting any gate built on it',
+  seed: 'seed-dependent: remove unseeded randomness (Math.random/faker/shuffle) or pin the seed and assert on properties, not exact values',
+  order: 'order-dependent: tests share state; remove beforeAll/before(:all) mutations, module-level caches, and globals; each test builds its own world',
+  time: 'time-dependent: freeze time in tests, pin TZ (TZ=UTC) in CI, and add explicit midnight/DST-boundary cases',
+  db: 'isolation-dependent: tests rely on transactional rollback; unify the cleaning strategy, avoid writes in suite-level setup',
+};
+const FLAKY_AXES = Object.keys(FLAKY_WEIGHTS);
+// A runner's own words when it does not take an option a probe added (jest "Unrecognized CLI Parameter", vitest
+// "Unknown option", pytest "unrecognized arguments", rspec "invalid option", node "bad option"). Read from the end of
+// what a failed probe printed, and used one way only: to NOT count that probe as a flip. It never clears anything.
+const FLAKY_REFUSED = /unrecognized (?:cli )?(?:parameter|option|argument)s?\b|unknown (?:option|argument|flag)\b|invalid option\b|no such option\b|bad option\b/i;
+
+function detectFlakyFramework(cmd) {
+  if (/vitest/.test(cmd)) return 'vitest';
+  if (/\bjest\b/.test(cmd)) return 'jest';
+  if (/\brspec\b/.test(cmd)) return 'rspec';
+  if (/\bpytest\b/.test(cmd)) return 'pytest';
+  if (/\bnode\b[^&|;]*--test\b/.test(cmd)) return 'node';
+  return 'unknown';
+}
+
+// variants: [{label, cmd?, env?}]: `cmd` replaces the test command; `env` overlays it.
+// Returns null when the axis can't be expressed for this framework (caller reports SKIPPED).
+function flakyAxisVariants(axis, framework, cmd) {
+  const seeds = [7, 1337];
+  if (axis === 'time') {
+    return ['UTC', 'Pacific/Kiritimati', 'America/New_York'].map((tz) => ({ label: `TZ=${tz}`, env: { TZ: tz } }));
+  }
+  if (axis === 'seed') {
+    if (framework === 'vitest') return seeds.map((s) => ({ label: `--sequence.seed=${s}`, cmd: `${cmd} --sequence.seed=${s}` }));
+    if (framework === 'jest') return seeds.map((s) => ({ label: `--seed=${s}`, cmd: `${cmd} --seed=${s}` }));
+    if (framework === 'rspec') return seeds.map((s) => ({ label: `--seed ${s}`, cmd: `${cmd} --seed ${s}` }));
+    if (framework === 'pytest') return seeds.map((s) => ({ label: `--randomly-seed=${s}`, cmd: `${cmd} -p randomly --randomly-seed=${s}` }));
+    // env fallback: the suite must consume PW_SEED for this to bite; still honest, a flip proves seed-dependence
+    return seeds.map((s) => ({ label: `PW_SEED=${s} (env fallback)`, env: { PW_SEED: String(s) } }));
+  }
+  if (axis === 'order') {
+    if (framework === 'vitest') return [{ label: '--sequence.shuffle', cmd: `${cmd} --sequence.shuffle` }];
+    if (framework === 'jest') return [{ label: '--randomize', cmd: `${cmd} --randomize` }];
+    if (framework === 'rspec') return [{ label: '--order random', cmd: `${cmd} --order random` }];
+    if (framework === 'pytest') return [{ label: '-p randomly', cmd: `${cmd} -p randomly` }];
+    return null;
+  }
+  return null; // db (and anything else): config-only, a repo's semantics are not guessable
+}
+
+function flakyScore(flippedAxes, baseUnstable) {
+  // unstable at rest → axis flips are unattributable (the suite flips on its own):
+  // score only the base instability and say so: fix the base before trusting any axis
+  if (baseUnstable) return FLAKY_BASE_WEIGHT;
+  let s = 0;
+  for (const a of flippedAxes) s += FLAKY_WEIGHTS[a] ?? 0;
+  return Math.min(100, s);
+}
+
+// static hints via git grep over tracked files: which axes does the code itself suggest probing first?
+function flakyHints(repo, ref) {
+  const hints = {};
+  for (const [axis, pattern] of Object.entries(FLAKY_HINTS)) {
+    try {
+      // the files of the commit that is measured, not of the working tree
+      const out = execFileSync('git', ['grep', '-l', '-I', '-E', pattern, ref, '--', '.', ':!*node_modules*', ':!*vendor*'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const n = out.split('\n').filter(Boolean).length;
+      if (n > 0) hints[axis] = n;
+    } catch { /* no matches */ }
+  }
+  return hints;
+}
+
+function flaky(rest) {
+  const arg = (name, dflt) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : dflt; };
+  const has = (name) => rest.includes(name);
+  const repo = repoRoot(process.cwd());
+  // the contract as `run` finds it (a linked worktree with none reads the main checkout's); with none, the test
+  // command `run` would find from the repo's files (zero-config), never the placeholder that only fails
+  const f = configFile(repo);
+  const cfg = f ? resolveConfig(f.path, f.root, new Set()) : autoConfig(repo);
+  const fcfg = cfg.flaky || {};
+  const passMetric = (cfg.metrics || []).find((m) => (m.direction || 'up') === 'pass' && m.cmd && m.cmd !== PLACEHOLDER_TEST);
+  const cmd = arg('--cmd', fcfg.cmd || (passMetric || {}).cmd);
+  if (!cmd) bad('promptwheel flaky: no test command found. Pass --cmd "<test cmd>", or give promptwheel.config.json a pass metric or "flaky": { "cmd": "<test cmd>" }');
+  // The contract's values are held to what the flags are held to: a typo must not make a verdict. ("runs": "many" ran
+  // the suite at rest no times, so every passing probe read as a flip; a threshold that is no number made every score
+  // read STABLE; variants given as text ran the unchanged command and read "no flip".)
+  if (cfg.flaky !== undefined && (cfg.flaky === null || typeof cfg.flaky !== 'object' || Array.isArray(cfg.flaky))) bad('promptwheel flaky: "flaky" in the contract must be an object, e.g. "flaky": { "cmd": "<test cmd>" }');
+  if (fcfg.cmd !== undefined && !(typeof fcfg.cmd === 'string' && fcfg.cmd.trim())) bad('promptwheel flaky: "flaky": { "cmd" } in the contract must be a test command');
+  const num = (flag, key, dflt, ok, needs) => {
+    const fromFlag = Boolean(flag) && has(flag); const raw = fromFlag ? arg(flag) : (fcfg[key] ?? dflt);
+    const n = typeof raw === 'number' ? raw : (typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN);
+    if (!(Number.isFinite(n) && ok(n))) bad(`promptwheel flaky: ${fromFlag ? flag : `"flaky": { "${key}" } in the contract`} needs ${needs} (got ${JSON.stringify(raw)})`);
+    return n;
+  };
+  const runs = num('--runs', 'runs', 2, (n) => Number.isInteger(n) && n >= 2, 'a whole number, 2 or more');
+  const threshold = num('--threshold', 'threshold', 20, (n) => n >= 0 && n <= 100, 'a number from 0 to 100');
+  const budgetSec = num('--budget', 'budget', 0, (n) => n >= 0, 'seconds, 0 or more (0 is no budget)');
+  const timeoutSec = num(null, 'timeoutSec', 300, (n) => n > 0, 'seconds, more than 0');
+  for (const [a, def] of Object.entries(fcfg.axes || {})) {
+    if (!FLAKY_AXES.includes(a)) bad(`promptwheel flaky: "flaky": { "axes": { "${a}" } } in the contract is not an axis (${FLAKY_AXES.join(', ')})`);
+    const vs = def && def.variants;
+    const okV = (v) => v && typeof v === 'object' && typeof v.label === 'string' && v.label.trim() && (v.cmd !== undefined || v.env !== undefined)
+      && (v.cmd === undefined || (typeof v.cmd === 'string' && v.cmd.trim())) && (v.env === undefined || (v.env && typeof v.env === 'object' && !Array.isArray(v.env)));
+    if (vs !== undefined && !(Array.isArray(vs) && vs.length && vs.every(okV))) bad(`promptwheel flaky: "flaky": { "axes": { "${a}": { "variants" } } } in the contract must be a list of { "label", and "cmd" or "env" }`);
+  }
+  const ref = arg('--ref', 'HEAD');
+  ensureCommit(repo, ref, 'flaky');
+  const asJson = has('--json');
+  const framework = detectFlakyFramework(cmd);
+
+  // axis selection: --axes wins; else all four, hinted axes probed first (budget bites the tail).
+  // An axis name it does not know is a usage error: a typo must not read as "skipped".
+  const requested = (arg('--axes', '') || FLAKY_AXES.join(',')).split(',').map((s) => s.trim()).filter(Boolean);
+  const unknown = requested.filter((a) => !FLAKY_AXES.includes(a));
+  if (unknown.length || !requested.length) bad(`promptwheel flaky: --axes takes ${FLAKY_AXES.join(', ')} (got "${unknown.join(',')}")`);
+  const hints = flakyHints(repo, ref);
+  const axes = requested.sort((a, b) => (hints[b] || 0) - (hints[a] || 0));
+
+  const wt = mkdtempSync(join(tmpBase(repo), tmpPrefix(repo, 'promptwheel')));
+  addWorktree(repo, wt, ref);
+  const started = Date.now();
+  const overBudget = () => budgetSec > 0 && (Date.now() - started) / 1000 > budgetSec;
+  let exitCode = 0;
+  try {
+    const baseEnv = { ...bridgeEnv(repo, wt, cfg) };
+    // probes must run in a CLEAN test context: node:test injects NODE_TEST_CONTEXT into its
+    // children, and a nested `node --test` that sees it reports to a phantom parent and exits 0
+    // even on failure: the exact false-green this command exists to catch (runMetric strips it too).
+    delete baseEnv.NODE_TEST_CONTEXT;
+    runSetup(wt, cfg, baseEnv);
+    // One run, with how it ended. As in `run`: 127 (the shell found no such command), 126 (it could not execute it)
+    // or no status (killed: its time was up, or a signal) mean the command never ran, which says nothing about the
+    // tests. `why` is a line for the person: what was missing, or the runner's own words when it refused an option.
+    const runOnce = (c, envOverlay) => {
+      const codes = [], notes = [];
+      const outcome = runMetric(wt, { cmd: c, extract: 'exit', timeoutSec }, { ...baseEnv, ...(envOverlay || {}) }, codes, notes);
+      const status = codes[0], note = notes[0] || {};
+      const ran = !(status == null || status === 126 || status === 127);
+      const refusal = (note.tail || []).find((l) => FLAKY_REFUSED.test(l));
+      const why = !ran ? (status == null ? (note.cause === 'too-much-output' ? note.detail : `it was stopped before it finished (its ${timeoutSec} s were up, or a signal)`) : (note.cause === 'missing-dependency' ? note.detail : `the shell could not start it (exit ${status})`))
+        : note.cause === 'missing-dependency' ? note.detail : refusal ? refusal.trim().slice(0, 200) : null;
+      return { outcome, ran, why };
+    };
+
+    // scout: is the suite stable at rest?
+    const baseRuns = [];
+    for (let i = 0; i < runs; i++) baseRuns.push(runOnce(cmd));
+    const basePasses = baseRuns.filter((r) => r.outcome === 1).length;
+    let baseUnstable = basePasses > 0 && basePasses < baseRuns.length;
+    const baseOutcome = basePasses > baseRuns.length / 2 ? 1 : 0;
+    const neverRanAtRest = baseRuns.every((r) => !r.ran);
+    const baseWhy = (baseRuns.find((r) => r.outcome !== 1 && r.why) || {}).why;
+
+    const results = {}; const flipped = []; const skipped = []; const unrepeated = [];
+    if (neverRanAtRest) for (const axis of axes) skipped.push({ axis, reason: 'the test command never ran' });
+    for (const axis of neverRanAtRest ? [] : axes) {
+      if (overBudget()) { skipped.push({ axis, reason: 'budget' }); continue; }
+      const custom = fcfg.axes && fcfg.axes[axis] && fcfg.axes[axis].variants;
+      const variants = custom || flakyAxisVariants(axis, framework, cmd);
+      if (!variants) { skipped.push({ axis, reason: axis === 'db' ? 'config-only (set flaky.axes.db.variants)' : `no ${framework} support (set flaky.axes.${axis}.variants)` }); continue; }
+      const probes = [];
+      for (const v of variants) {
+        if (overBudget()) { skipped.push({ axis, reason: 'budget (partial)' }); break; }
+        const c = v.cmd || cmd;
+        const r = runOnce(c, v.env);
+        // A probe that never ran, or whose changed command the runner refused (an option it does not take, a plugin
+        // that is not installed), says nothing about the tests: it is reported and never counted as a flip.
+        if (!r.ran || (v.cmd && baseOutcome === 1 && r.outcome !== 1 && r.why)) { probes.push({ label: v.label, outcome: null, flip: false, couldNotRun: r.why || 'it did not run' }); continue; }
+        let flip = r.outcome !== baseOutcome;
+        // A flip has to repeat before it is put on an axis (constitution #3): one that does not repeat is the suite
+        // flipping by itself, which the runs at rest happened to miss.
+        if (flip) { const again = runOnce(c, v.env); if (!again.ran || again.outcome === baseOutcome) { flip = false; unrepeated.push({ axis, label: v.label }); } }
+        probes.push({ label: v.label, outcome: r.outcome, flip });
+      }
+      if (probes.length && probes.every((p) => p.outcome === null)) { skipped.push({ axis, reason: `could not run (${probes[0].label}: ${probes[0].couldNotRun})` }); continue; }
+      const flips = probes.filter((p) => p.flip);
+      results[axis] = { probes, flipped: flips.length > 0 };
+      if (flips.length > 0) flipped.push(axis);
+    }
+    if (unrepeated.length) baseUnstable = true;
+
+    const score = flakyScore(flipped, baseUnstable);
+    // Nothing was measured when the command never ran at rest, or when the suite is red on every run and under every
+    // condition tried. Neither is "stable" (`run` calls a suite that is red at both ends inconclusive too).
+    const unmeasured = neverRanAtRest ? `the test command never ran in the clean copy${baseWhy ? `: ${baseWhy}` : ''}`
+      : (!baseUnstable && baseOutcome === 0 && !flipped.length) ? `the suite fails at rest on every run and under every condition tried${baseWhy ? ` (${baseWhy})` : ''}. That is a red suite, not a stable one: get it passing first` : null;
+    const verdict = unmeasured ? 'INCONCLUSIVE' : score >= threshold ? 'FLAKY' : 'STABLE';
+    const report = {
+      cmd, framework, ref, baseOutcome: neverRanAtRest ? 'never ran' : baseOutcome === 1 ? 'pass' : 'fail', baseUnstable,
+      axes: results, skipped, hints, flipped, score, threshold, verdict,
+      ...(unmeasured ? { reason: unmeasured } : {}),
+      ...(unrepeated.length ? { unrepeated } : {}),
+      ...(baseUnstable ? { note: 'unstable at rest: axis flips are unattributable until the base is stable; fix base first' } : {}),
+      fixes: unmeasured ? [] : (baseUnstable ? ['base'] : flipped).map((a) => ({ axis: a, fix: FLAKY_FIXES[a] })),
+    };
+    if (asJson) console.log(JSON.stringify(report, null, 2));
+    else {
+      console.log(`PromptWheel flaky: ${cmd}  (${framework}, base: ${report.baseOutcome}${baseUnstable ? ', UNSTABLE AT REST' : ''})`);
+      for (const [axis, r] of Object.entries(results)) {
+        for (const p of r.probes) console.log(`  ${r.flipped ? '▲' : '='} ${axis.padEnd(6)} ${p.label.padEnd(34)} ${p.outcome === null ? `could not run: ${p.couldNotRun}` : p.outcome === 1 ? 'pass' : 'fail'}${p.flip ? '   ← FLIP' : ''}`);
+      }
+      for (const u of unrepeated) console.log(`  ~ ${u.axis.padEnd(6)} ${u.label}: flipped once and not again, so it counts as the suite flipping at rest, not as this axis`);
+      for (const s of skipped) console.log(`  · ${s.axis.padEnd(6)} skipped: ${s.reason}`);
+      if (Object.keys(hints).length) console.log(`  hints: ${Object.entries(hints).map(([a, n]) => `${a}(${n} files)`).join(' ')}`);
+      if (unmeasured) console.log(`\n  FLAKINESS: INCONCLUSIVE, ${unmeasured}`);
+      else console.log(`\n  FLAKINESS SCORE: ${score}/100 → ${verdict}${verdict === 'FLAKY' ? '' : ` (threshold ${threshold})`}`);
+      for (const f of report.fixes) console.log(`  fix[${f.axis}]: ${f.fix}`);
+    }
+    // the engine's own codes: 0 stable, 1 flaky, 3 inconclusive (64 is a usage or contract error)
+    exitCode = verdict === 'FLAKY' ? 1 : verdict === 'INCONCLUSIVE' ? 3 : 0;
+  } finally {
+    // never process.exit() inside the try: it would skip this cleanup and leak the worktree
+    try { git(['worktree', 'remove', '--force', wt], repo); } catch { rmSync(wt, { recursive: true, force: true }); }
+  }
+  process.exit(exitCode);
+}
+
 // pure, side-effect-free helpers are exported for unit testing; the CLI below only
 // runs when this file is executed directly (not when imported by the test suite).
-export { detectTestCmd, MISSING_DEP, extract, evaluate, median, spread, renderMarkdown, isNonSource, evaluatorMatcher, gain, judgeGaming, verdictFingerprint, foldOutcomes, betaMean, scoreKey };
+export { detectTestCmd, MISSING_DEP, extract, evaluate, median, spread, renderMarkdown, isNonSource, evaluatorMatcher, gain, judgeGaming, verdictFingerprint, foldOutcomes, betaMean, scoreKey, detectFlakyFramework, flakyAxisVariants, flakyScore, FLAKY_WEIGHTS, FLAKY_FIXES };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public library API: the Verified-Outcome Contract, in process.
@@ -3557,6 +3797,7 @@ const COMMAND_FLAGS = {
   run: GATE_FLAGS, init: ['--preset', '--list', '--force', '--no-agent-block'], lock: [], calibrate: ['--runs', '--repeat', '--metric', '--json'],
   insights: ['--json'], playbook: ['--json'], suggest: ['--json'],
   backfill: ['-n', '--limit', '--since', '--repeat', '--no-auto', '--detect-gaming', '--no-detect-gaming'],
+  flaky: ['--cmd', '--axes', '--runs', '--budget', '--threshold', '--ref', '--json'],
 };
 // what each valued flag needs. A missing or unusable value is a usage error too: `--repeat abc` must not
 // measure nothing and read FAIL, and `--allow` with nothing after it must not run as if no reason was asked for.
@@ -3566,20 +3807,27 @@ const VALUED_FLAGS = { '--base': 'a ref', '--head': 'a ref', '--repeat': 'a whol
   '--turns': 'a whole number, 1 or more', '--patience': 'a whole number, 1 or more',
   '--since': 'a ref', '-n': 'a whole number, 1 or more', '--limit': 'a whole number, 1 or more',
   '--runs': 'a whole number, 4 or more', '--metric': 'a metric name', '--base-cache': 'a folder outside the repository' };
+// a valued flag that reads differently for one command. flaky's --runs is how often the suite runs at rest before any
+// axis is varied (calibrate's needs 4 or more to give a band; flaky's needs 2 to see a flip).
+const VALUED_FOR = { flaky: { '--cmd': 'a test command, e.g. --cmd "npx vitest run"', '--axes': 'axes from seed,order,time,db, e.g. --axes time,seed',
+  '--runs': 'a whole number, 2 or more', '--budget': 'a number of seconds (0 for no budget)', '--threshold': 'a score from 0 to 100', '--ref': 'a ref' } };
 function checkFlags(cmd, argv) {
   const known = new Set(COMMAND_FLAGS[cmd]);
+  const needs = { ...VALUED_FLAGS, ...(VALUED_FOR[cmd] || {}) };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('-')) continue;
     if (!known.has(a)) bad(`promptwheel ${cmd}: unknown flag ${a} (see promptwheel --help)`);
-    if (!(a in VALUED_FLAGS)) continue;
+    if (!(a in needs)) continue;
     const v = argv[++i];
     const gone = v === undefined || known.has(v);   // nothing after the flag, or the next flag
     // an empty --base or --head is the default ref: the Action passes an empty base outside a pull request
     const blank = !gone && !v.trim() && !(v === '' && (a === '--base' || a === '--head'));
-    if (gone || blank) bad(`promptwheel ${cmd}: ${a} needs ${VALUED_FLAGS[a]}`);
-    if ((a === '--repeat' || a === '-n' || a === '--limit' || a === '--turns' || a === '--patience') && !/^[1-9]\d*$/.test(v)) bad(`promptwheel ${cmd}: ${a} needs ${VALUED_FLAGS[a]} (got "${v}")`);
-    if (a === '--runs' && !(/^[1-9]\d*$/.test(v) && Number(v) >= 4)) bad(`promptwheel ${cmd}: --runs needs ${VALUED_FLAGS[a]} (got "${v}")`);
+    if (gone || blank) bad(`promptwheel ${cmd}: ${a} needs ${needs[a]}`);
+    if ((a === '--repeat' || a === '-n' || a === '--limit' || a === '--turns' || a === '--patience') && !/^[1-9]\d*$/.test(v)) bad(`promptwheel ${cmd}: ${a} needs ${needs[a]} (got "${v}")`);
+    if (a === '--runs' && !(/^[1-9]\d*$/.test(v) && Number(v) >= (cmd === 'flaky' ? 2 : 4))) bad(`promptwheel ${cmd}: --runs needs ${needs[a]} (got "${v}")`);
+    if (cmd === 'flaky' && a === '--budget' && !/^\d+(\.\d+)?$/.test(v)) bad(`promptwheel ${cmd}: --budget needs ${needs[a]} (got "${v}")`);
+    if (cmd === 'flaky' && a === '--threshold' && !(/^\d+(\.\d+)?$/.test(v) && Number(v) <= 100)) bad(`promptwheel ${cmd}: --threshold needs ${needs[a]} (got "${v}")`);
   }
 }
 
@@ -3669,6 +3917,7 @@ function dispatch() {
   else if (cmd === 'suggest') suggest(rest);
   else if (cmd === 'backfill') backfill(rest);
   else if (cmd === 'calibrate') calibrateCmd(rest);
+  else if (cmd === 'flaky') flaky(rest);
   else {
     const help = !cmd || cmd === '--help' || cmd === '-h' || cmd === 'help';
     if (!help) console.error(`unknown command: ${cmd}`);
@@ -3698,6 +3947,11 @@ function dispatch() {
       '  promptwheel backfill [-n N | --since <ref>]  fill the record from past commits (marked backfill; a commit\'s type becomes its label)',
       '  promptwheel run --base-cache <dir>           keep the base\'s measurement in <dir> (a folder outside the repo) and reuse it for the same tree, so a loop asks a slow or paid scorer about the base once',
       '  promptwheel calibrate [--metric M] [--runs N] [--repeat N] [--json]   measure the noise band a metric needs: runs it N times (20) at HEAD and prints the band for the repeat count, to write on the metric as "noise". For a score that does not hold still. Writes nothing',
+      '  promptwheel flaky [--cmd "<test cmd>"] [--axes seed,order,time,db] [--runs N] [--budget SEC] [--threshold N] [--ref R] [--json]',
+      '                                               where a test suite\'s noise comes from: runs it in a clean copy at rest, then varied by seed, test order, time zone',
+      '                                               and database isolation (db only from "flaky": { "axes": { "db": { "variants": [...] } } } in the contract), scores it',
+      '                                               0 to 100 and names a fix for each axis that flips it. An axis the runner cannot vary is skipped and said, a flip has to repeat to count,',
+      '                                               and a command that never ran reads inconclusive. Exit 0 stable · 1 flaky · 3 inconclusive.',
       '  promptwheel pr-allow < comments.json         print the newest `sawbuck-allow: <reason>` from a PR comment by someone with write access (the Action uses it;',
       '                                               --author <login> leaves out the account that opened the PR, unless the contract at --base <ref> says "allowFromAuthor": true)',
       '  promptwheel pr-comment --report <file> ...   what the Action does with its one comment on a pull request: prints none, create or update:<id>, and writes the comment (the Action uses it)',
