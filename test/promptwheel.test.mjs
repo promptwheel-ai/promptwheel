@@ -1909,6 +1909,79 @@ test('flaky: --cmd works without any config file', () => {
   rmSync(d, { recursive: true, force: true });
 });
 
+// A verdict needs something measured. Each of these read STABLE or FLAKY before, with nothing behind it.
+const FLAKY_OK = { 'ok.test.mjs': FLAKY_NODE_TEST(`test('ok', () => assert.ok(true));`) };
+const FLAKY_PASS = { name: 'tests_pass', cmd: 'node --test ok.test.mjs', direction: 'pass', extract: 'exit', guard: true };
+
+test('flaky: a test command that never ran is INCONCLUSIVE (exit 3), never STABLE', () => {
+  const d = flakyRepo(FLAKY_OK, { linkNodeModules: false, metrics: [FLAKY_PASS] });
+  const r = pw(d, ['flaky', '--cmd', 'no-such-runner-pw-xyz --test', '--json']);
+  const rep = JSON.parse(r.out.slice(r.out.indexOf('{')));
+  assert.equal(r.code, 3);
+  assert.equal(rep.verdict, 'INCONCLUSIVE'); assert.equal(rep.baseOutcome, 'never ran');
+  assert.match(rep.reason, /never ran/);
+  assert.deepEqual(rep.axes, {}); assert.deepEqual(rep.fixes, []);
+  assert.equal(rep.skipped.length, 4);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: a suite red on every run with no flip is INCONCLUSIVE, and a red suite one variant turns green is still attributed', () => {
+  const red = flakyRepo({ 'red.test.mjs': FLAKY_NODE_TEST(`test('red', () => assert.ok(false));`) },
+    { linkNodeModules: false, metrics: [{ ...FLAKY_PASS, cmd: 'node --test red.test.mjs' }] });
+  const r = pw(red, ['flaky', '--axes', 'seed,time', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 3);
+  assert.equal(rep.verdict, 'INCONCLUSIVE'); assert.equal(rep.baseOutcome, 'fail'); assert.match(rep.reason, /red suite/);
+  rmSync(red, { recursive: true, force: true });
+
+  const d = flakyRepo({ 'seed.test.mjs': FLAKY_NODE_TEST(`test('seed', () => assert.equal(process.env.PW_SEED, '1337'));`) },
+    { linkNodeModules: false, metrics: [{ ...FLAKY_PASS, cmd: 'node --test seed.test.mjs' }] });
+  const r2 = pw(d, ['flaky', '--axes', 'seed', '--json']);
+  const rep2 = JSON.parse(r2.out);
+  assert.equal(r2.code, 1);
+  assert.equal(rep2.baseOutcome, 'fail'); assert.deepEqual(rep2.flipped, ['seed']); assert.equal(rep2.verdict, 'FLAKY');
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: a variant the runner refuses is reported as could not run, never counted as a flip', () => {
+  // node says "bad option" and exits 9: the probe failed, and the tests were never asked
+  const d = flakyRepo(FLAKY_OK, { linkNodeModules: false, metrics: [FLAKY_PASS],
+    flaky: { axes: { order: { variants: [{ label: 'an option node does not take', cmd: 'node --no-such-option-pw-xyz --test ok.test.mjs' }] } } } });
+  const r = pw(d, ['flaky', '--axes', 'order', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 0);
+  assert.equal(rep.verdict, 'STABLE'); assert.deepEqual(rep.flipped, []); assert.equal(rep.score, 0);
+  const s = rep.skipped.find((x) => x.axis === 'order');
+  assert.ok(s, 'the axis is reported as skipped'); assert.match(s.reason, /could not run/); assert.match(s.reason, /bad option/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: a flip that does not repeat is the suite flipping at rest, not put on the axis', () => {
+  // the variant fails the first time it runs and passes after: nothing about "order" made it fail
+  const d = flakyRepo(FLAKY_OK, { linkNodeModules: false, metrics: [FLAKY_PASS],
+    flaky: { axes: { order: { variants: [{ label: 'fails once', cmd: 'if [ -f seen.tmp ]; then node --test ok.test.mjs; else touch seen.tmp; exit 1; fi' }] } } } });
+  const r = pw(d, ['flaky', '--axes', 'order', '--json']);
+  const rep = JSON.parse(r.out);
+  assert.equal(r.code, 1);
+  assert.deepEqual(rep.flipped, []); assert.equal(rep.baseUnstable, true); assert.equal(rep.score, 30);
+  assert.deepEqual(rep.unrepeated, [{ axis: 'order', label: 'fails once' }]);
+  assert.deepEqual(rep.fixes.map((f) => f.axis), ['base']);
+  assert.equal(rep.axes.order.flipped, false);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('flaky: a contract value that is no number, or variants that are no list, is a usage error (64), never a verdict', () => {
+  for (const [flaky, said] of [[{ runs: 'many' }, /"runs"/], [{ runs: 1 }, /"runs"/], [{ threshold: 'high' }, /"threshold"/], [{ budget: -1 }, /"budget"/],
+    [{ timeoutSec: 0 }, /"timeoutSec"/], [{ axes: { order: { variants: 'reversed' } } }, /"variants"/], [{ axes: { order: { variants: [{ label: 'no command' }] } } }, /"variants"/],
+    [{ axes: { tmie: { variants: [{ label: 'x', env: { TZ: 'UTC' } }] } } }, /not an axis/]]) {
+    const d = flakyRepo(FLAKY_OK, { linkNodeModules: false, metrics: [FLAKY_PASS], flaky });
+    const r = pw(d, ['flaky', '--json']);
+    assert.equal(r.code, 64, `${JSON.stringify(flaky)} gave exit ${r.code}: ${r.out.slice(0, 200)}`);
+    assert.match(r.out, said);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 // ======================================================================================
 // Public library API + the Verified-Outcome Contract (INTEGRATE.md / CONTRACT.md)
 // ======================================================================================

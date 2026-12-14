@@ -282,7 +282,11 @@ promptwheel flaky                      # uses your config's pass-metric (or: --c
 - **Honest by construction**: axes your framework can't express are *skipped and reported*, never
   guessed. A suite that's unstable **at rest** scores 30 with axis attribution declared
   unreliable: fix the base first. Nested-runner false-greens are stripped (`NODE_TEST_CONTEXT`).
-- Exit `0` stable · `1` flaky · `64` usage error. `--json` for loops/CI. Benchmark: `node bench/flaky-bench.mjs`
+- **A flip has to repeat** before it is put on an axis; one that doesn't is the suite flipping at rest.
+  A probe the runner refused (an option it doesn't take, a missing plugin) is reported as *could not
+  run*, never as a flip. A command that never ran, or a suite that is red on every run and under
+  every condition tried, reads **INCONCLUSIVE**, not stable.
+- Exit `0` stable · `1` flaky · `3` inconclusive · `64` usage or contract error. `--json` for loops/CI. Benchmark: `node bench/flaky-bench.mjs`
   (6/6 labeled fixture classes attributed).
 
 
