@@ -286,11 +286,14 @@ function runMetric(cwd, m, env, codes, notes) {
   // nor the engine's own switch and git settings (personEnv)
   const childEnv = personEnv(env); delete childEnv.NODE_TEST_CONTEXT;
   try {
+    // timeout: a metric's own timeoutSec, 300 s where it gives none. A command stopped there is noted as that
+    // ('timed-out', with the limit), never as tests that fail or a command that could not start: sawbuck's own suite
+    // takes 13 minutes, and its check said "never ran ... needs a build/deps first" (2026-12-13).
     // maxBuffer: the default is 1 MB, and a suite that prints more than that was killed and read as failing. A real
     // repo found it (tap prints every assertion when its output is a pipe): the check said "your tests fail" about
     // a suite that passes.
     stdout = execSync(m.cmd, { cwd, env: childEnv, shell: contractShell(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: (m.timeoutSec ?? 300) * 1000, maxBuffer: 1024 * 1024 * 1024 });
-  } catch (e) { status = e.status ?? null; code = e.status ?? 1; stdout = `${e.stdout || ''}${e.stderr || ''}`; if (notes) notes.push(e.code === 'ENOBUFS' ? { cause: 'too-much-output', detail: 'the command printed more than 1 GB, so it was stopped before it finished' } : { ...whyFailed(`${e.stderr || ''}\n${e.stdout || ''}`), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) }); }
+  } catch (e) { status = e.status ?? null; code = e.status ?? 1; stdout = `${e.stdout || ''}${e.stderr || ''}`; if (notes) notes.push(e.code === 'ENOBUFS' ? { cause: 'too-much-output', detail: 'the command printed more than 1 GB, so it was stopped before it finished' } : e.code === 'ETIMEDOUT' ? { cause: 'timed-out', limitSec: m.timeoutSec ?? 300, tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) } : { ...whyFailed(`${e.stderr || ''}\n${e.stdout || ''}`), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) }); }
   if (codes) codes.push(status);
   return extract(stdout, code, m.extract, m.allowNonzero);
 }
@@ -1667,7 +1670,10 @@ function gateInner(repo, opts) {
     if (ev.inert && m.cmd !== PLACEHOLDER_TEST) {
       const nb = neverRan(before[m.name]), na = neverRan(after[m.name]);
       if (!nb || !na) ev.ran = !nb && !na ? 'both' : nb ? 'head' : 'base';
-      const note = failNotes.get(after[m.name]) || failNotes.get(before[m.name]);   // a hint: a missing dependency or tests that fail
+      // a hint: a missing dependency, tests that fail, or a command stopped at its time limit. Where the head ran and
+      // failed and the base was stopped at its limit, the base's note is the one that says why nothing was measured
+      const noteB = failNotes.get(before[m.name]);
+      const note = (ev.ran === 'head' && noteB && noteB.cause === 'timed-out') ? noteB : (failNotes.get(after[m.name]) || noteB);
       if (note) { const { tail, ...hint } = note; Object.assign(ev, hint); }
     }
     // AN EARLIER STATE THAT COULD NOT BE RUN IS NOT AN EARLIER STATE THAT FAILED. Both commits are measured with what
@@ -2633,6 +2639,7 @@ function printHuman(r) {
     else if (m.overBudget) console.log(`      ✗ over its budget: worse by ${(m.overBudget.share * 100).toFixed(1)}%, and the gain on "${m.overBudget.gain}" buys ${(m.overBudget.allowed * 100).toFixed(1)}%`);
     if (m.inert && !m.ran && m.cause === 'missing-dependency' && m.detail) console.log(`      ⚠ "${m.name}" could not run here: ${m.detail}. Install what it needs, or point its command at what runs it here (setup or linkDirs in promptwheel.config.json), then check again`);
     else if (m.inert && m.ran && m.cause === 'missing-dependency') console.log(`      ⚠ "${m.name}" could not run in the clean copy ${m.ran === 'both' ? 'at either ref' : `at one ref and failed at the other (it ran at the ${m.ran} ref)`}: ${m.detail}. Link or install what it needs (linkDirs or setup in promptwheel.config.json), then check again`);
+    else if (m.inert && m.cause === 'timed-out' && m.ran !== 'both') console.log(`      ⚠ "${m.name}" was stopped at its time limit (${m.limitSec} s) before it finished, ${m.ran ? `at the ${m.ran === 'base' ? 'head' : 'base'} ref (it ran and failed at the ${m.ran} ref)` : 'at both refs'}, so it measured nothing here. If it needs longer, set "timeoutSec" (seconds) on this metric in promptwheel.config.json, then check again`);
     else if (m.inert && m.ran === 'both') console.log(`      ⚠ "${m.name}" ran and failed before and after this change, so it guards nothing here. Fix the failing tests, or the command, before trusting a pass`);
     else if (m.inert) console.log(`      ⚠ "${m.name}" ${m.ran ? `ran and failed at the ${m.ran} ref and did not run at the other` : 'never ran (same value at both refs)'}: its command needs a build/deps first, or is not your real test command. Fix: promptwheel init, or set setup/linkDirs in promptwheel.config.json`);
     for (const l of outputSaid(m)) console.log(`      ${l}`);
@@ -2806,7 +2813,7 @@ function renderMarkdown(r, o = {}) {
   const sIcon = { improved: '🟢', regressed: '🔴', unchanged: '⚪', inconclusive: '🟡', unmeasurable: '⚫' };
   const rows = r.metrics.map((m) => {
     const d = m.delta == null ? 'n/a' : (m.delta > 0 ? `+${m.delta}` : `${m.delta}`);
-    const status = m.gamed === true ? `🚩 gamed (${(m.retained * 100).toFixed(0)}% survives source-only)` : `${sIcon[m.status] || ''} ${m.status}${m.inert ? ' ⚠ never passes' : ''}`;
+    const status = m.gamed === true ? `🚩 gamed (${(m.retained * 100).toFixed(0)}% survives source-only)` : `${sIcon[m.status] || ''} ${m.status}${m.inert ? (m.cause === 'timed-out' && m.ran !== 'both' ? ' ⚠ stopped at its time limit' : ' ⚠ never passes') : ''}`;
     return `| ${m.guard ? '🛡️ ' : ''}${m.name} | ${m.before} | ${m.after} | ${d} | ${status} | ${m.confidence} |`;
   }).join('\n');
   // The gamed sentence names no one: the change may be a person's (2026-11-22: it said "the agent edited"). Where the

@@ -6169,3 +6169,45 @@ test('0.8.28: the last old words are gone: a base cache inside the repository is
   for (const f of ['README.md', 'plugins/promptwheel/README.md', 'plugins/promptwheel/skills/setup/SKILL.md']) assert.doesNotMatch(text(f), /\/promptwheel:gate/, f);
   assert.doesNotMatch(text('README.md'), /goalpost/i);
 });
+
+// sawbuck's own check, 2026-12-13: its suite takes 13 minutes, each measured command is stopped at 300 s (timeoutSec's
+// default), and the check said its tests "never ran ... its command needs a build/deps first, or is not your real test
+// command". Three releases through the lane read "couldn't tell" for it and nobody was told why. A command stopped at
+// its time limit says so, and names the field that raises the limit.
+const SLOW = { name: 'tests_pass', cmd: 'sleep 2; exit 0', extract: 'exit', direction: 'pass', guard: true };
+test('a guard stopped at its time limit at both refs says so and names timeoutSec: in the terminal and in --json (cause, limitSec)', () => {
+  const { d, put } = repo28({ linkNodeModules: false, metrics: [{ ...SLOW, timeoutSec: 1 }] });
+  put('a.js', '1\n'); commitAll(d, 'base'); put('a.js', '2\n'); commitAll(d, 'head');
+  const human = run28(d), json = run28(d, '--json'); rmSync(d, { recursive: true, force: true });
+  assert.equal(human.code, 3, human.out);
+  assert.match(human.out, /"tests_pass" was stopped at its time limit \(1 s\) before it finished, at both refs, so it measured nothing here\. If it needs longer, set "timeoutSec" \(seconds\) on this metric in promptwheel\.config\.json, then check again/);
+  assert.doesNotMatch(human.out, /never ran|needs a build\/deps first|not your real test command/, 'the old hint sends a person to the wrong fix');
+  const m = JSON.parse(json.out).metrics.find((x) => x.name === 'tests_pass');
+  assert.equal(m.inert, true); assert.equal(m.cause, 'timed-out'); assert.equal(m.limitSec, 1); assert.equal(m.ran, undefined, 'a command stopped at its limit did not run to an answer');
+});
+test('the same command inside a longer limit is measured, and a command that fails by itself is still "failing"', () => {
+  const ok = repo28({ linkNodeModules: false, metrics: [{ ...SLOW, timeoutSec: 30 }] });
+  ok.put('a.js', '1\n'); commitAll(ok.d, 'base'); ok.put('a.js', '2\n'); commitAll(ok.d, 'head');
+  const r = run28(ok.d, '--json'); rmSync(ok.d, { recursive: true, force: true });
+  const m = JSON.parse(r.out).metrics.find((x) => x.name === 'tests_pass');
+  assert.equal(r.code, 0, r.out); assert.equal(m.before, 1); assert.equal(m.after, 1); assert.equal(m.inert, undefined); assert.equal(m.cause, undefined);
+  const red = repo28({ linkNodeModules: false, metrics: [{ ...SLOW, cmd: 'exit 1', timeoutSec: 30 }] });
+  red.put('a.js', '1\n'); commitAll(red.d, 'base'); red.put('a.js', '2\n'); commitAll(red.d, 'head');
+  const f = run28(red.d, '--json'), fh = run28(red.d); rmSync(red.d, { recursive: true, force: true });
+  const fm = JSON.parse(f.out).metrics.find((x) => x.name === 'tests_pass');
+  assert.equal(fm.cause, 'failing'); assert.equal(fm.limitSec, undefined); assert.doesNotMatch(fh.out, /time limit/);
+});
+test('stopped at its limit at one ref and failing at the other: the line names the ref that was stopped', () => {
+  const mk = (baseSh, headSh) => {
+    const { d, put } = repo28({ linkNodeModules: false, metrics: [{ ...SLOW, cmd: 'sh run.sh', timeoutSec: 1 }] });
+    put('run.sh', baseSh); commitAll(d, 'base'); put('run.sh', headSh); commitAll(d, 'head');
+    const human = run28(d), json = run28(d, '--json'); rmSync(d, { recursive: true, force: true });
+    return { out: human.out, m: JSON.parse(json.out).metrics.find((x) => x.name === 'tests_pass') };
+  };
+  const a = mk('sleep 2\n', 'exit 1\n');   // the base is stopped, the head runs and fails
+  assert.equal(a.m.inert, true, a.out); assert.equal(a.m.ran, 'head'); assert.equal(a.m.cause, 'timed-out'); assert.equal(a.m.limitSec, 1);
+  assert.match(a.out, /"tests_pass" was stopped at its time limit \(1 s\) before it finished, at the base ref \(it ran and failed at the head ref\), so it measured nothing here/);
+  const b = mk('exit 1\n', 'sleep 2\n');   // the head is stopped, the base ran and failed
+  assert.equal(b.m.inert, true, b.out); assert.equal(b.m.ran, 'base'); assert.equal(b.m.cause, 'timed-out');
+  assert.match(b.out, /"tests_pass" was stopped at its time limit \(1 s\) before it finished, at the head ref \(it ran and failed at the base ref\), so it measured nothing here/);
+});
