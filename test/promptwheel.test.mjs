@@ -4480,6 +4480,49 @@ def test_after_class():
   assert.equal(one('test_x.py', t, 'TestMath.test_adds').asserts, 2); assert.equal(one('test_x.py', t, 'TestMath.test_skipped').skipped, true);
   assert.equal(one('test_x.py', t, 'TestMath.test_async').asserts, 1); assert.equal(one('test_x.py', t, 'test_after_class').asserts, 0);
 });
+test('names: Python: a class defined inside a test method leaves the tests after it in their own class', () => {
+  // ctxtree's suite (2026-12-15): a stub `class Ran:` inside one method of `Sweep` took every later method out of
+  // Sweep, so 38 tests read as gone when one was added, and a test dropped after such a class could read as a rename
+  const tail = `
+    def test_one(self):
+        assert True
+
+    def test_two(self):
+        assert True
+
+    def test_three(self):
+        assert True
+`;
+  const before = `class Sweep:
+    def test_first(self):
+        assert True
+${tail}`;
+  const after = `class Sweep:
+    def test_first(self):
+        class Ran:
+            stdout, returncode = "{}", 0
+        with mock.patch.object(subprocess, "run", return_value=Ran()):
+            assert True
+${tail}`;
+  const want = ['Sweep.test_first', 'Sweep.test_one', 'Sweep.test_two', 'Sweep.test_three'];
+  assert.deepEqual(names('test_s.py', before), want);
+  assert.deepEqual(names('test_s.py', after), want);
+  assert.deepEqual(names('test_s.py', after.replace('    def test_two(self):\n        assert True\n\n', '')),
+    ['Sweep.test_first', 'Sweep.test_one', 'Sweep.test_three']);
+  // a nested test class still names its own tests, and the outer class's tests after it are the outer class's again
+  const nested = `class Outer:
+    class TestInner:
+        def test_in(self):
+            assert True
+
+    def test_out(self):
+        assert True
+
+def test_module():
+    assert True
+`;
+  assert.deepEqual(names('test_n.py', nested), ['TestInner.test_in', 'Outer.test_out', 'test_module']);
+});
 test('names: Go: func TestX, a suite method, t.Run by its string, t.Skip', () => {
   const t = `
 func TestAdd(t *testing.T) {
