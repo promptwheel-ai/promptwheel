@@ -2988,15 +2988,18 @@ export function testsIn(path, text) {
       add(name, i, !!m[1] || /\.(?:skip|todo|fixme)\b/.test(chain));
     }
   } else if (ext === 'py') {
-    let cls = null, skip = false;
+    // the classes still open at a line, innermost last: a class or def at an indent closes every class at that indent or
+    // deeper, so a class written inside a method (a stub) ends at the next method and leaves the tests after it in theirs
+    let open = [], skip = false;
+    const closeTo = (indent) => { while (open.length && open[open.length - 1].indent >= indent) open.pop(); };
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i]; if (!l.trim()) continue;
-      const c = TEST_RE.py_class.exec(l); if (c) { cls = { indent: c[1].length, name: c[2] }; skip = TEST_RE.py_skip.test(lines[i - 1] || '') ? skip : false; continue; }
+      const c = TEST_RE.py_class.exec(l); if (c) { closeTo(c[1].length); open.push({ indent: c[1].length, name: c[2] }); skip = TEST_RE.py_skip.test(lines[i - 1] || '') ? skip : false; continue; }
       if (TEST_RE.py_skip.test(l)) { skip = true; continue; }
       if (/^\s*@/.test(l)) continue;                                   // another decorator: the skip mark above it still stands
       const d = TEST_RE.py_def.exec(l);
-      if (d) { if (cls && d[1].length <= cls.indent) cls = null; add(cls ? `${cls.name}.${d[2]}` : d[2], i, skip); }
-      else if (cls && /^\S/.test(l)) cls = null;                       // back at the left edge: the class is over
+      if (d) { closeTo(d[1].length); const cls = open[open.length - 1]; add(cls ? `${cls.name}.${d[2]}` : d[2], i, skip); }
+      else if (open.length && /^\S/.test(l)) open = [];               // back at the left edge: every class is over
       skip = false;
     }
   } else if (ext === 'go') {
