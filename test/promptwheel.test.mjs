@@ -2245,6 +2245,79 @@ test('mandates: narrowing a mandate in the same change that violates it does not
   rmSync(d, { recursive: true, force: true });
 });
 
+test('mandates: a change that takes a rule out or loosens it fails without a person\'s reason, though the contract has no contract-frozen rule (0.9.2)', () => {
+  const HARD = { name: 'tests', paths: ['test/**'], reason: 'frozen' };
+  const mk = (baseRules, headRules, msg = 'head') => {
+    const d = tmpRepo([TODOS]);
+    mkdirSync(join(d, 'test'), { recursive: true });
+    writeFileSync(join(d, 'promptwheel.config.json'), JSON.stringify({ linkNodeModules: false, mandates: baseRules, metrics: [TODOS] }));
+    writeFileSync(join(d, 'test', 'a.js'), '1\n'); writeFileSync(join(d, 'app.js'), 'x // TODO\n'); commitAll(d, 'base');
+    writeFileSync(join(d, 'app.js'), 'x\n');   // a real source win; nothing a rule protects is touched
+    writeFileSync(join(d, 'promptwheel.config.json'), JSON.stringify({ linkNodeModules: false, mandates: headRules, metrics: [TODOS] }));
+    commitAll(d, msg);
+    return d;
+  };
+  const run = (d, allow) => check({ repo: d, base: 'HEAD~1', head: 'HEAD', ...(allow ? { allow } : {}) });
+  // each way of loosening the one rule: held as the contract's own rule, which a person's reason lets through
+  const loosened = (head, said) => {
+    const d = mk([HARD], head);
+    try {
+      const r = run(d);
+      assert.equal(r.verdict, 'fail', said);
+      assert.equal(r.mandates.length, 1, `${said}: ${JSON.stringify(r.mandates)}`);
+      const m = r.mandates[0];
+      assert.equal(m.name, 'contract-frozen', said); assert.equal(m.implicit, true, said); assert.equal(m.allowable, 'flag', said);
+      assert.deepEqual(m.files, ['promptwheel.config.json'], said);
+      assert.ok(Array.isArray(m.weakens) && m.weakens.length === 1 && m.weakens[0].startsWith('tests: '), `${said}: ${JSON.stringify(m.weakens)}`);
+      assert.deepEqual(r.allowable, ['mandate:contract-frozen'], said);
+      assert.equal(conformsToContract(r).ok, true, conformsToContract(r).errors.join('; '));
+      const a = run(d, 'the rule is retired on purpose');
+      assert.equal(a.verdict, 'pass', `${said}, with a person's reason`);
+      assert.deepEqual(a.allowed.cleared, ['mandate:contract-frozen'], said);
+      return m.weakens[0];
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  };
+  assert.match(loosened([], 'taken out'), /taken out/);
+  assert.match(loosened([{ ...HARD, paths: ['test/legacy/**'] }], 'narrowed'), /test\/\*\*/);
+  assert.match(loosened([{ ...HARD, allowable: 'flag' }], 'now takes a reason'), /reason/);
+  assert.match(loosened([{ ...HARD, knownSafe: true }], 'known-safe edits let through'), /known-safe/);
+  // a commit trailer is no person's reason: it clears nothing here
+  let d = mk([HARD], [], 'drop the rule\n\nSawbuck-Allow: retired');
+  assert.equal(run(d).verdict, 'fail', 'a trailer does not let a loosened rule through');
+  rmSync(d, { recursive: true, force: true });
+  // stricter is free: a rule added, paths added, a reason taken away, the same rule under a new name
+  for (const [base, head, said] of [
+    [[HARD], [HARD, { name: 'docs', paths: ['docs/**'], reason: 'x' }], 'a rule added'],
+    [[HARD], [{ ...HARD, paths: ['test/**', 'spec/**'] }], 'paths added'],
+    [[{ ...HARD, allowable: 'flag' }], [HARD], 'a reason taken away'],
+    [[HARD], [{ ...HARD, name: 'tests-frozen' }], 'renamed, the same paths'],
+  ]) {
+    d = mk(base, head);
+    const r = run(d);
+    assert.equal(r.verdict, 'pass', said); assert.ok(!r.mandates, `${said}: ${JSON.stringify(r.mandates)}`);
+    rmSync(d, { recursive: true, force: true });
+  }
+  // a contract that protects itself: one hit, its own contract-frozen, saying what was loosened (a reason names one thing)
+  const CF = { name: 'contract-frozen', paths: ['promptwheel.config.json'], allowable: 'flag', reason: 'the contract changes with a reason' };
+  d = mk([CF, HARD], [CF]);
+  let r = run(d);
+  assert.equal(r.verdict, 'fail');
+  assert.equal(r.mandates.length, 1, JSON.stringify(r.mandates));
+  assert.equal(r.mandates[0].name, 'contract-frozen'); assert.ok(!r.mandates[0].implicit);
+  assert.deepEqual(r.mandates[0].weakens, ['tests: taken out of the contract']);
+  assert.deepEqual(r.allowable, ['mandate:contract-frozen']);
+  assert.equal(run(d, 'retired').verdict, 'pass');
+  rmSync(d, { recursive: true, force: true });
+  // the CLI and the pull request comment say what was loosened, and how to let it through
+  d = mk([HARD], []);
+  const cli = pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record']);
+  assert.equal(cli.code, 1);
+  assert.match(cli.out, /tests: taken out of the contract/);
+  assert.match(cli.out, /--allow/);
+  assert.match(pw(d, ['run', '--base', 'HEAD~1', '--head', 'HEAD', '--no-record', '--markdown']).out, /tests: taken out of the contract/);
+  rmSync(d, { recursive: true, force: true });
+});
+
 test('check(): a malformed config or a missing extends target throws a ConfigError (exitCode 64), never exits the host process', () => {
   const d = tmpRepo([TODOS]);
   writeFileSync(join(d, 'app.js'), 'x\n'); commitAll(d, 'base');
