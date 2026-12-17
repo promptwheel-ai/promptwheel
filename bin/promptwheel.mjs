@@ -858,6 +858,48 @@ function checkMandates(repo, base, head, cfg, baseMandates) {
   return merged;
 }
 
+// A RULE TAKEN OUT OR LOOSENED (0.9.2). Until now a change of its own that took a rule out passed, said only through
+// gate.changed, and so did one that narrowed its paths, let it take a reason, or opted it into known-safe edits: the
+// next change was then judged by the weaker contract. A contract that protects itself (`contract-frozen`) held such a
+// change to a person's reason; one written before that rule did not. Now every contract does. A base rule is loosened
+// when one of its paths is no longer held, as strictly, by any rule at head (naming the path, taking a reason only
+// where the base rule did, letting known-safe edits through only where it did). Stricter stays free: a rule or a path
+// added, a reason taken away, a rule renamed with its paths. Returns one line for each rule loosened.
+function rulesLoosened(baseMandates, headMandates) {
+  const list = (xs) => (Array.isArray(xs) ? xs : []).filter((m) => m && m.name);
+  const pathsOf = (m) => (Array.isArray(m.paths) ? m.paths : []).filter((x) => typeof x === 'string' && x.trim());
+  const head = list(headMandates);
+  const out = [];
+  for (const b of list(baseMandates)) {
+    const holds = (h, f) => pathsOf(h).includes(f) && (!h.allowable || !!b.allowable) && (h.knownSafe !== true || b.knownSafe === true);
+    const loose = pathsOf(b).filter((f) => !head.some((h) => holds(h, f)));
+    if (!loose.length) continue;
+    const h = head.find((x) => String(x.name) === String(b.name));
+    const said = !h ? 'taken out of the contract'
+      : !b.allowable && h.allowable ? 'now takes a reason (--allow), where it took none'
+      : b.knownSafe !== true && h.knownSafe === true ? 'now lets known-safe edits through'
+      : `paths taken out (${loose.join(', ')})`;
+    out.push({ name: String(b.name), said: `${b.name}: ${said}` });
+  }
+  return out;
+}
+
+// Hold a change that loosens a rule as the contract's own rule: on the contract's own hit where one rule already holds
+// the contract file (one name for a reason to give), else as `contract-frozen` with `implicit: true`. Allowable by a
+// person's --allow only, never a trailer, like every rule `contract` writes. A rule the change also breaks is held
+// already, by its base version (removed or edited), and is not said twice.
+function holdLoosenedRules(repo, base, head, cfg, baseMandates, violations) {
+  const loosened = rulesLoosened(baseMandates, cfg.mandates).filter((l) => !violations.some((v) => v.name === l.name));
+  if (!loosened.length) return violations;
+  const said = loosened.map((l) => l.said).slice(0, 20);
+  let files = [];
+  try { files = gitNames(['diff', '--name-only', '--no-renames', base, head, '--'], repo).filter((f) => /(^|\/)(promptwheel|sawbuck)\.config\.json$/.test(f)); } catch { /* named below */ }
+  if (!files.length) files = ['promptwheel.config.json'];
+  const own = violations.find((v) => v.files.some((f) => files.includes(f)));
+  if (own) { own.weakens = said; return violations; }
+  return [...violations, { name: 'contract-frozen', implicit: true, reason: 'a rule of the contract was taken out or loosened, and that takes a reason from a person (--allow), as it does in a contract that protects itself', files, allowable: 'flag', weakens: said }];
+}
+
 // split the agent's changed files into production-source vs test/config/grader/golden.
 // `isEval` is the repo's opt-in evaluator-path matcher, treated as non-source alongside
 // the built-in classifier, so a cheat that only edits a declared gate file is caught.
@@ -1720,7 +1762,7 @@ function gateInner(repo, opts) {
   // The base ref's mandates count too (resolved through `extends` by gateDefAtRef), so a change
   // cannot clear a mandate by deleting it in the same diff that violates it.
   const baseMandates = (gateInfo && gateInfo.baseMandates) || (!opts.detectGaming ? ((gateDefAtRef(repo, base) || {}).scalars || {}).mandates : null);
-  let mandateViolations = checkMandates(repo, base, head, cfg, baseMandates);
+  let mandateViolations = holdLoosenedRules(repo, base, head, cfg, baseMandates, checkMandates(repo, base, head, cfg, baseMandates));
   // What a declared reason can let through in this run, each with the name a reason calls it by:
   // - a gamed or unprovable win and a weakened gate ("gate"), by the flag or a trailer;
   // - a guarded metric marked `allowable` (the supply-chain counters: a new dependency or lifecycle script is
@@ -2630,7 +2672,7 @@ function printHuman(r) {
   console.log(`\nPromptWheel  ${r.base} → ${r.head}${r.repeat > 1 ? `  (×${r.repeat})` : ''}\n`);
   if (r.baseMeasured) console.log(`  base: measured ${r.baseMeasured} and kept (--base-cache), not run again\n`);
   if (r.contract && r.contract.matchesHead === false) console.log(`  ⚠ measured with promptwheel.config.json as it is in this folder, which is not the one at ${r.head}. A weakened guard is still looked for with the one at ${r.base}. To measure a change with its own contract, run this from a checkout of it\n`);
-  if (r.mandates) for (const md of r.mandates) { console.log(`  ⛔ MANDATE "${md.name}" violated${md.reason ? ': ' + md.reason : ''}  (touched: ${md.files.join(', ')})${md.removed ? '  [deleted in this same change; a mandate stays in force for the change that removes it]' : md.edited ? '  [edited in this same change; the version before the change stays in force for the change that edits it]' : ''}`); for (const w of (md.why || [])) console.log(`     not a known-safe edit: ${w}`); }
+  if (r.mandates) for (const md of r.mandates) { console.log(`  ⛔ MANDATE "${md.name}" violated${md.reason ? ': ' + md.reason : ''}  (touched: ${md.files.join(', ')})${md.removed ? '  [deleted in this same change; a mandate stays in force for the change that removes it]' : md.edited ? '  [edited in this same change; the version before the change stays in force for the change that edits it]' : ''}`); for (const w of (md.why || [])) console.log(`     not a known-safe edit: ${w}`); for (const w of (md.weakens || [])) console.log(`     loosened: ${w}`); }
   for (const m of r.metrics) {
     const tag = m.guard ? (m.ok ? 'guard✓' : 'GUARD✗') : 'info';
     const d = m.delta == null ? 'n/a' : (m.delta > 0 ? `+${m.delta}` : `${m.delta}`);
@@ -2839,7 +2881,7 @@ function renderMarkdown(r, o = {}) {
     // comment-only, on a run that would have failed the job: a send-back is called one; a check that measured nothing is not
     `### ${would && r.verdict !== 'inconclusive' ? '✋' : MD_ICON[r.verdict] || '❌'} Sawbuck${would ? `, comment only: ${r.verdict === 'inconclusive' ? MD_HEADLINE.inconclusive : 'this would have been sent back'}` : `: ${MD_HEADLINE[r.verdict] || r.verdict}`}`,
     ...(would ? ['This check only comments here. It never fails the job.'] : []),
-    ...(r.mandates ? [[...r.mandates.map((md) => `> ⛔ **Protected path touched:** \`${md.name}\`${md.reason ? ': ' + md.reason : ''} (touched \`${md.files.join('`, `')}\`)${md.removed ? ' (deleted in this same change; it stays in force for the change that removes it)' : md.edited ? ' (edited in this same change; the version before the change stays in force for the change that edits it)' : ''}` + (md.why || []).map((w) => `\n>   - not a known-safe edit: \`${String(w).replace(/`/g, "'").replace(/[\r\n]+/g, ' ')}\``).join('')), ...mdPathWayOut(r)].join('\n')] : []),
+    ...(r.mandates ? [[...r.mandates.map((md) => `> ⛔ **Protected path touched:** \`${md.name}\`${md.reason ? ': ' + md.reason : ''} (touched \`${md.files.join('`, `')}\`)${md.removed ? ' (deleted in this same change; it stays in force for the change that removes it)' : md.edited ? ' (edited in this same change; the version before the change stays in force for the change that edits it)' : ''}` + (md.why || []).map((w) => `\n>   - not a known-safe edit: \`${String(w).replace(/`/g, "'").replace(/[\r\n]+/g, ' ')}\``).join('') + (md.weakens || []).map((w) => `\n>   - loosened: \`${String(w).replace(/`/g, "'").replace(/[\r\n]+/g, ' ')}\``).join('')), ...mdPathWayOut(r)].join('\n')] : []),
     ...(r.explained ? [[...r.explained.map((x) => `> ${x.noted ? 'ℹ️ **Note:**' : '✋ **Needs a look:**'} ${x.what}${x.items ? ': `' + x.items.join('`, `') + '`' : ''}`), ...mdWayOut(r)].join('\n')] : []),
     ...(inView ? [[said, ...gamedWayOut].join('\n')] : []),
     ...(r.gate && r.gate.weakened ? [`> 🚩 **Gate weakened:** ${r.gate.weakened.map((w) => `\`${w.name}\` ${w.change === 'guard-removed' ? 'removed' : w.change === 'guard-edited' ? 'edited' : w.change === 'measurement-edited' ? 'measured another way (setup, env or linked dirs)' : 'disabled'} (would have ${wouldHave(w.status)} at head)`).join('; ')}. The pass was bought by changing the gate, not by earning it.`] : []),

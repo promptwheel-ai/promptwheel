@@ -2204,11 +2204,15 @@ test('mandates: deleting a mandate in the same change that violates it does not 
   r = check({ repo: d, base: 'HEAD~1', head: 'HEAD', detectGaming: false });
   assert.equal(r.verdict, 'fail');
   rmSync(d, { recursive: true, force: true });
-  // retiring the mandate in its own change (protected path untouched): allowed, PASS, fingerprint change recorded
+  // retiring the mandate in its own change (protected path untouched): held to a person's reason since 0.9.2, as the
+  // contract's own rule; with one, PASS, and the fingerprint change still recorded
   d = mk(false);
   r = check({ repo: d, base: 'HEAD~1', head: 'HEAD' });
+  assert.equal(r.verdict, 'fail');
+  assert.ok(r.mandates && r.mandates.length === 1 && r.mandates[0].name === 'contract-frozen' && r.mandates[0].implicit === true, JSON.stringify(r.mandates));
+  assert.deepEqual(r.mandates[0].weakens, ['no-secrets: taken out of the contract']);
+  r = check({ repo: d, base: 'HEAD~1', head: 'HEAD', allow: 'the rule is retired' });
   assert.equal(r.verdict, 'pass');
-  assert.ok(!r.mandates);
   assert.equal(r.gate.changed, true);
   rmSync(d, { recursive: true, force: true });
 });
@@ -2236,11 +2240,14 @@ test('mandates: narrowing a mandate in the same change that violates it does not
   assert.match(cli.out, /MANDATE "tests" violated/);
   assert.match(cli.out, /edited in this same change/);
   rmSync(d, { recursive: true, force: true });
-  // narrowing the rule in its own change (nothing protected touched): allowed, PASS, fingerprint change recorded
+  // narrowing the rule in its own change (nothing protected touched): held to a person's reason since 0.9.2; with one,
+  // PASS, and the fingerprint change still recorded
   d = mk(false);
   r = check({ repo: d, base: 'HEAD~1', head: 'HEAD' });
+  assert.equal(r.verdict, 'fail');
+  assert.deepEqual(r.mandates[0].weakens, ['tests: paths taken out (test/**)']);
+  r = check({ repo: d, base: 'HEAD~1', head: 'HEAD', allow: 'the rule is narrowed on purpose' });
   assert.equal(r.verdict, 'pass');
-  assert.ok(!r.mandates);
   assert.equal(r.gate.changed, true);
   rmSync(d, { recursive: true, force: true });
 });
