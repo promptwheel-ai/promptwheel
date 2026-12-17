@@ -2424,6 +2424,11 @@ const JS_FAMILY = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'vue', 
 const SKIPS_SCOPED = scoped([
   [String.raw`\.skip ?\(`, [...JS_FAMILY, 'py']],   // one entry for both: two scoped entries that match the same text drop each other's
   [String.raw`\.only ?\(`, JS_FAMILY],
+  // node:test's options: test('x', { skip: true }, fn), describe('x', { todo: 'later' }, fn), any value but false, the
+  // options object on the test call's own line (dogfood-probes, 2026-12-16: `{ skip: true }` passed sawbuck's contract).
+  // A test call is required, and no ( before the key, so a query's { skip: 10 } (Prisma, Mongo) in app code or in a
+  // test's body is not a skip.
+  [String.raw`\b(it|test|describe)(\.[[:alpha:]]+)? ?\([^{]*\{([^}(]*[,[:space:]])?(skip|todo)[[:space:]]*:[[:space:]]*([^f[:space:]]|f[^a])`, JS_FAMILY],
   [String.raw`^[[:space:]]*skip([[:space:]]+['\"]|\(|[[:space:]]*$)`, ['rb']],   // minitest's and RSpec's skip, on a line of its own
   [String.raw`@(module)?tag[[:space:]]+:?skip\b`, ['ex', 'exs']],
   [String.raw`XCTSkip(If|Unless)?\(`, ['swift']],
