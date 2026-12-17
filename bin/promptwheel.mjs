@@ -729,7 +729,64 @@ const usesOk = (a, b) => {
   return !!xr && x === y && SAFE_ORGS.has(x.split('/')[0]) && /^[0-9a-f]{40}$/.test(yr);
 };
 const flowList = (v) => String(v).replace(/^\[|\]$/g, '').split(',').map((s) => unquote(s.trim())).filter(Boolean);
-function workflowSafe(file, oldText, newText) {
+// RUNNERS (0.9.2). A runner GitHub hosts goes by its label (ubuntu-*, windows-*, macos-*). Any other is a machine
+// GitHub does not run: another company's (the framework's report, 2026-12-16: a job moved from ubuntu-latest to a third
+// party's runner read as known-safe, though the job and the secrets it reads then run there) or a self-hosted one picked
+// by a custom label alone. A runner edit is known-safe only where each new label is GitHub's or one a workflow here
+// already used at the base; a runner that says self-hosted keeps its own rule.
+const GH_HOSTED = /^(ubuntu|windows|macos)-[0-9a-z][0-9a-z._-]*$/i;
+// The labels a runs-on value names: a plain or quoted label, a flow list, or an expression's string literals (a JSON
+// list in one is read; an operand of == or != is a comparison, and a literal with a slash, a space or = is not a label).
+// null where an expression names no label it can read and no matrix value either.
+function runnerLabels(value) {
+  const v = String(value).trim();
+  if (!/\$\{\{/.test(v)) return /^\[.*\]$/.test(v) ? flowList(v) : [unquote(v)].filter(Boolean);
+  const out = [];
+  const lits = v.replace(/'(?:[^']|'')*'\s*(?:==|!=)|(?:==|!=)\s*'(?:[^']|'')*'/g, ' ');
+  for (const m of lits.matchAll(/'((?:[^']|'')*)'/g)) {
+    const lit = m[1].replace(/''/g, "'");
+    let x = lit; try { x = JSON.parse(lit); } catch { /* a plain label */ }
+    for (const l of (Array.isArray(x) ? x : [x])) if (typeof l === 'string' && l && !/[\s/=]/.test(l)) out.push(l);
+  }
+  return out.length || /\bmatrix\.[A-Za-z0-9_-]+/.test(v) ? out : null;
+}
+// "job.key" for each matrix key a job's runs-on reads, and each such key's values: a matrix value is a runner only there.
+const jobIn = (p) => (p.match(/^jobs\.([^.[]+)/) || [])[1];
+function runnerMatrixKeys(entries) {
+  return new Set(entries.filter((e) => /^jobs\.[^.]+\.runs-on(\[\])?$/.test(e.path))
+    .flatMap((e) => [...String(e.value).matchAll(/\bmatrix\.([A-Za-z0-9_-]+)/g)].map((m) => `${jobIn(e.path)}.${m[1]}`)));
+}
+function matrixValues(entries) {
+  const out = new Map();
+  for (const e of entries) {
+    const m = e.path.match(/^jobs\.([^.]+)\.strategy\.matrix\.([^.[]+)(\[\])?$/);
+    if (!m || /^(include|exclude)$/.test(m[2])) continue;
+    const k = `${m[1]}.${m[2]}`; out.set(k, [...(out.get(k) || []), ...(m[3] ? [e.value] : flowList(e.value))]);
+  }
+  return out;
+}
+// Every runner label (and matrix value a runner reads) in the workflows at a ref: a label a job here already
+// used is no new machine. Read once for each repository and ref.
+const RUNNERS_AT = new Map();
+function runnersAt(repo, ref) {
+  const key = `${repo}\0${ref}`;
+  if (RUNNERS_AT.has(key)) return RUNNERS_AT.get(key);
+  const used = new Set();
+  try {
+    for (const f of gitNames(['ls-tree', '-r', '--name-only', ref, '--', '.github/workflows'], repo)) {
+      if (!/\.ya?ml$/.test(f)) continue;
+      let text; try { text = execFileSync('git', ['-C', repo, 'show', `${ref}:${f}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: MAX_FILE * 2 }); } catch { continue; }
+      const w = text.length > MAX_FILE ? { bad: 'too large' } : workflowEntries(text);
+      if (w.bad) continue;
+      const read = runnerMatrixKeys(w.entries);
+      for (const e of w.entries) if (/^jobs\.[^.]+\.runs-on(\[\])?$/.test(e.path)) for (const l of runnerLabels(e.value) || []) used.add(l);
+      for (const [k, vs] of matrixValues(w.entries)) if (read.has(k)) for (const l of vs) used.add(l);
+    }
+  } catch { /* nothing read: no label counts as used */ }
+  RUNNERS_AT.set(key, used);
+  return used;
+}
+function workflowSafe(file, oldText, newText, usedAtBase = new Set()) {
   if (RUNS_THIS_CHECK.test(oldText) || RUNS_THIS_CHECK.test(newText)) return `${file}: the workflow that runs this check, which only its owner changes`;
   const a = workflowEntries(oldText), b = workflowEntries(newText);
   if (a.bad || b.bad) return `${file}: YAML this check does not read (${a.bad || b.bad})`;
@@ -741,6 +798,11 @@ function workflowSafe(file, oldText, newText) {
   const jobOf = (p) => (p.match(/^jobs\.([^.[]+)/) || [])[1];
   const touched = new Set([...gone, ...came].map((e) => jobOf(e.path)).filter(Boolean));
   const publishing = new Set([...touched].filter((job) => [a.entries, b.entries].some((list) => publishes(list.filter((e) => jobOf(e.path) === job).map((e) => e.text).join('\n')))));
+  const runsOnAt = b.entries.filter((e) => /^jobs\.[^.]+\.runs-on(\[\])?$/.test(e.path));
+  const selfHosted = new Set(runsOnAt.filter((e) => (runnerLabels(e.value) || []).includes('self-hosted')).map((e) => jobOf(e.path)));
+  const runnerKeys = runnerMatrixKeys(b.entries), headMatrix = matrixValues(b.entries);
+  const notGitHubs = (labels) => labels.filter((l) => l !== 'self-hosted' && !GH_HOSTED.test(l) && !usedAtBase.has(l));
+  const farAway = (where, far) => `${where}: a runner GitHub does not host (${far.join(', ').slice(0, 80)}), and no workflow here used it before: the job, and the secrets it reads, would run on a machine GitHub does not run`;
   for (const job of publishing) why.push(`job ${job} publishes or tags, and it changed`);
   let priv = false; try { priv = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).repository.private === true; } catch { /* nothing says it is private */ }
   const matrix = new Map(), uses = new Map(), said = new Set();
@@ -754,6 +816,13 @@ function workflowSafe(file, oldText, newText) {
     if (/^(jobs\.[^.]+\.)?concurrency(\.|$)/.test(p)) continue;
     if (/^jobs\.[^.]+\.runs-on(\[\])?$/.test(p)) {
       if (add && /self-hosted/.test(e.text) && !/github\.repository/.test(e.text) && !priv) why.push(`${p}: a self-hosted runner in a repository GitHub does not say is private (a stranger's pull request would run on that machine)`);
+      if (add && !selfHosted.has(jobOf(p))) {
+        const ls = runnerLabels(e.value), far = notGitHubs(ls || []);
+        const viaMatrix = [...String(e.value).matchAll(/\bmatrix\.([A-Za-z0-9_-]+)/g)].flatMap((m) => headMatrix.get(`${jobOf(p)}.${m[1]}`) || []);
+        far.push(...notGitHubs(viaMatrix).filter((l) => !far.includes(l)));
+        if (ls === null) why.push(`${p}: a runner named by an expression this check cannot read`);
+        else if (far.length) why.push(farAway(p, far));
+      }
       continue;
     }
     if (/^jobs\.[^.]+(\.steps\[\d+\])?\.continue-on-error$/.test(p)) { if (add && e.value !== 'false') why.push(`${p}: continue-on-error set to ${e.value.slice(0, 40)} (only stricter is known-safe)`); continue; }
@@ -767,6 +836,8 @@ function workflowSafe(file, oldText, newText) {
     const lost = m.gone.filter((v) => !kept.has(v));
     if (lost.length) why.push(`${k}: a matrix value removed (${lost.join(', ').slice(0, 80)}; only stricter is known-safe)`);
     if (!priv && m.came.some((v) => !was.has(v) && /self-hosted/.test(v))) why.push(`${k}: a matrix value that names a self-hosted runner, in a repository GitHub does not say is private`);
+    const [, job, key] = k.match(/^jobs\.([^.]+)\.strategy\.matrix\.(.+)$/) || [];
+    if (runnerKeys.has(`${job}.${key}`) && !selfHosted.has(job)) { const far = notGitHubs(m.came.filter((v) => !was.has(v))); if (far.length) why.push(farAway(k, far)); }
   }
   for (const [p, u] of uses) if (!(u.gone && u.came && usesOk(u.gone, u.came))) why.push(`${p}: uses changed (known-safe only as the same action, from an allowlisted org, pinned by a full commit)`);
   return why.length ? `${file}: ${[...new Set(why)].join('; ')}` : '';
@@ -796,7 +867,7 @@ function knownSafeEdit(repo, base, head, file) {
       if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file)) {
         if (was === null) return `${file}: a new workflow`;
         if (now === null) return `${file}: a workflow removed`;
-        return workflowSafe(file, was, now);
+        return workflowSafe(file, was, now, runnersAt(repo, base));
       }
       if (/(^|\/)release\.json$/.test(file)) {
         if (was === null || now === null) return `${file}: added or removed`;

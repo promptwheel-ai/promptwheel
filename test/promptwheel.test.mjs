@@ -505,6 +505,39 @@ test('run: where a rule opts in, the merge gate\'s known-safe edits of a workflo
   owner('without the opt-in, a timeout still needs the owner', { [W]: CI_WF.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n') }, 'workflows-frozen', { optIn: false });
 });
 
+test('run: a runner GitHub does not host, that no workflow here used before, is not a known-safe edit; GitHub\'s own and one already used are (0.9.2)', () => {
+  // the framework's report, 2026-12-16: moving a job from ubuntu-latest to a third party's runner read as known-safe,
+  // though the job and the secrets it reads then run on that company's machines
+  const W = '.github/workflows/ci.yml';
+  const ok = (what, edits, opts) => { const r = knownSafe(edits, opts); assert.ok(r.pass, `${what}: should pass: ${r.said}`); };
+  const owner = (what, edits, reason, opts) => { const r = knownSafe(edits, opts); assert.ok(!r.pass, `${what}: should need the owner`); if (reason) assert.match(r.said, new RegExp(reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `${what}: ${r.said}`); };
+  const BS = 'blacksmith-2vcpu-ubuntu-2404';
+  owner('a job moved to a runner GitHub does not host', { [W]: CI_WF.replace('runs-on: ubuntu-latest', `runs-on: ${BS}`) }, `GitHub does not host (${BS})`);
+  owner('...in a private repository too (it is still another company\'s machine)', { [W]: CI_WF.replace('runs-on: ubuntu-latest', `runs-on: ${BS}`) }, BS, { priv: true });
+  owner('...quoted, or in a list', { [W]: CI_WF.replace('runs-on: ubuntu-latest', `runs-on: ["${BS}"]`) }, BS);
+  owner('...a custom label alone, which picks a self-hosted runner without saying self-hosted', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: fleet') }, 'fleet', { priv: false });
+  owner('...named in an expression', { [W]: CI_WF.replace('runs-on: ubuntu-latest', `runs-on: \${{ github.event_name == 'push' && '${BS}' || 'ubuntu-latest' }}`) }, BS);
+  owner('...an expression whose runner this check cannot read', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: ${{ inputs.runner }}') }, 'cannot read');
+  ok('a runner GitHub hosts', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: ubuntu-24.04') });
+  ok('...another of GitHub\'s', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: macos-15') });
+  ok('a runner a job in another workflow here already used', { [W]: CI_WF.replace('runs-on: ubuntu-latest', `runs-on: ${BS}`) },
+    { base: { '.github/workflows/lint.yml': `name: lint\non: [push]\njobs:\n  lint:\n    runs-on: ${BS}\n    steps:\n      - run: echo ok\n` } });
+  // through a matrix that names the runner
+  const MX = 'name: CI\non: [push]\njobs:\n  test:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        node: [18, 20]\n    steps:\n      - run: npm test\n';
+  owner('a matrix value added that names a runner GitHub does not host', { [W]: MX.replace('os: [ubuntu-latest]', `os: [ubuntu-latest, ${BS}]`) }, BS, { base: { [W]: MX } });
+  ok('...one GitHub hosts', { [W]: MX.replace('os: [ubuntu-latest]', 'os: [ubuntu-latest, windows-latest]') }, { base: { [W]: MX } });
+  ok('...and a value added to a key no runner reads', { [W]: MX.replace('node: [18, 20]', 'node: [18, 20, 22]') }, { base: { [W]: MX } });
+  // a runs-on that comes to read a matrix key makes each value it holds a runner, the old ones too
+  const KEYED = 'name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [' + BS + ']\n    steps:\n      - run: npm test\n';
+  owner('a runs-on moved to read a matrix key that holds a runner GitHub does not host', { [W]: KEYED.replace('runs-on: ubuntu-latest', 'runs-on: ${{ matrix.os }}') }, BS, { base: { [W]: KEYED } });
+  ok('...one that holds only GitHub\'s', { [W]: KEYED.replace(BS, 'ubuntu-latest, macos-latest').replace('runs-on: ubuntu-latest', 'runs-on: ${{ matrix.os }}') }, { base: { [W]: KEYED.replace(BS, 'ubuntu-latest, macos-latest') } });
+  // a matrix value no runner read at the base is no runner this repository used
+  owner('a runner that only a matrix key no runner reads held before', { [W]: CI_WF.replace('runs-on: ubuntu-latest', `runs-on: ${BS}`) },
+    BS, { base: { '.github/workflows/lint.yml': `name: lint\non: [push]\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [${BS}]\n    steps:\n      - run: echo ok\n` } });
+  // the self-hosted rule is as before: a runner picked by the repository's name in an expression stays known-safe
+  ok('a self-hosted runner where GitHub says the repository is private', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: [self-hosted, fleet]') }, { priv: true });
+});
+
 test('run: an opt-in to known-safe edits that a change adds does not ease that change', () => {
   const d = mkdtempSync(join(tmpdir(), 'pw-safe-optin-'));
   const g = (a) => execFileSync('git', a, { cwd: d });
