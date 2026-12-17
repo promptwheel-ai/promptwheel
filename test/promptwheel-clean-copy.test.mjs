@@ -183,6 +183,47 @@ test('stopped at its limit at one ref and failing at the other: the line names t
   assert.equal(b.m.inert, true, b.out); assert.equal(b.m.ran, 'base'); assert.equal(b.m.cause, 'timed-out');
   assert.match(b.out, /"tests_pass" was stopped at its time limit \(1 s\) before it finished, at the head ref \(it ran and failed at the base ref\), so it measured nothing here/);
 });
+
+test('zero tests: an auto-detected Node test run that exits 0 with an empty suite proves nothing', () => {
+  const d = repoWith({ 'package.json': JSON.stringify({ name: 'example', version: '1.0.0', scripts: { test: 'node --test' } }) });
+  try {
+    writeFileSync(join(d, 'a.js'), 'exports.a = 1;\n');
+    const result = pw2(d, ['run', '--working', '--repeat', '2', '--no-record', '--json']);
+    const r = JSON.parse(result.out);
+    assert.equal(result.code, 3);
+    assert.equal(r.verdict, 'inconclusive');
+    assert.equal(r.metrics[0].emptyTests, true);
+    assert.equal(r.metrics[0].after, 1, 'the command really did exit 0');
+    assert.ok(conformsToContract(r).ok);
+    assert.match(renderMarkdown(r), /zero tests/);
+    assert.match(pw2(d, ['run', '--working', '--no-record']).out, /zero tests/);
+    writeFileSync(join(d, 'a.test.js'), NODE_TEST("require('./a.js').a, 1"));
+    const fixed = JSON.parse(pw2(d, ['run', '--working', '--no-record', '--json']).out);
+    assert.equal(fixed.verdict, 'pass', 'an empty base does not taint a real test at the head');
+    assert.equal(fixed.metrics[0].emptyTests, undefined);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('zero tests: recognize the complete Node TAP and spec summaries, not arbitrary counts or mixed logs', () => {
+  const d = repoWith({ 'a.js': 'exports.a = 1;\n' });
+  try {
+    writeFileSync(join(d, 'a.js'), 'exports.a = 2;\n');
+    const measure = (cmd, guard = true) => check({ repo: d, working: true, config: { metrics: [{ name: 'unit', cmd, extract: 'exit', direction: 'pass', guard }] } });
+    for (const reporter of ['tap', 'spec']) {
+      const cmd = 'node --test --test-reporter=' + reporter;
+      const result = measure(cmd);
+      assert.equal(result.verdict, 'inconclusive', reporter);
+      assert.equal(result.metrics[0].emptyTests, true);
+      assert.equal(measure(cmd, false).verdict, 'pass');
+      assert.equal(measure('echo "other tests passed" && ' + cmd).verdict, 'pass');
+    }
+    assert.equal(measure('echo "# tests 0"').verdict, 'pass');
+    const empty = { guard: true, ok: true, emptyTests: true };
+    assert.equal(deriveVerdict([empty, { guard: true, ok: false }]), 'fail');
+    assert.equal(deriveVerdict([empty, { gamed: true }]), 'gamed');
+    assert.equal(deriveVerdict([empty], null, true), 'fail');
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
 test('a counting guard stopped at its time limit at both refs says so, names timeoutSec, and does not say it regressed', () => {
   const r = count28('sleep 2; echo 5\n', 'sleep 2; echo 6\n');
   assert.equal(r.code, 1, 'nothing was measured, so it still fails: ' + r.out);

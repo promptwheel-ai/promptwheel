@@ -163,8 +163,11 @@ Returns the Section 2 verdict object (identical to `run --json`). Reproducible f
 Preconditions throw (they do not exit the host): not inside a git repository; `auto: false`
 with no `promptwheel.config.json` and no `config` option; a `config` with no non-empty
 `metrics` array. With neither a file nor `config`, the default is zero-config: the detected
-test command is gated (an inert command reads `inconclusive`, never a fake pass). Supplying
-`config` needs no file on disk:
+test command is gated (an inert command reads `inconclusive`, never a fake pass). A guarded pass/fail command
+that exits successfully but reports a complete Node TAP or spec summary with zero tests at
+the head sets `metrics[].emptyTests`. The check is then `inconclusive` (exit 3) unless a
+failure or a gamed result takes precedence. Mixed logs and other reporters are outside
+this detection. Supplying `config` needs no file on disk:
 
 ```js
 const report = check({
