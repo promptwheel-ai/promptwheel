@@ -750,7 +750,22 @@ function runnerLabels(value) {
   }
   return out.length || /\bmatrix\.[A-Za-z0-9_-]+/.test(v) ? out : null;
 }
-// Every runner label (and matrix value, which a runner may read) in the workflows at a ref: a label a job here already
+// "job.key" for each matrix key a job's runs-on reads, and each such key's values: a matrix value is a runner only there.
+const jobIn = (p) => (p.match(/^jobs\.([^.[]+)/) || [])[1];
+function runnerMatrixKeys(entries) {
+  return new Set(entries.filter((e) => /^jobs\.[^.]+\.runs-on(\[\])?$/.test(e.path))
+    .flatMap((e) => [...String(e.value).matchAll(/\bmatrix\.([A-Za-z0-9_-]+)/g)].map((m) => `${jobIn(e.path)}.${m[1]}`)));
+}
+function matrixValues(entries) {
+  const out = new Map();
+  for (const e of entries) {
+    const m = e.path.match(/^jobs\.([^.]+)\.strategy\.matrix\.([^.[]+)(\[\])?$/);
+    if (!m || /^(include|exclude)$/.test(m[2])) continue;
+    const k = `${m[1]}.${m[2]}`; out.set(k, [...(out.get(k) || []), ...(m[3] ? [e.value] : flowList(e.value))]);
+  }
+  return out;
+}
+// Every runner label (and matrix value a runner reads) in the workflows at a ref: a label a job here already
 // used is no new machine. Read once for each repository and ref.
 const RUNNERS_AT = new Map();
 function runnersAt(repo, ref) {
@@ -763,10 +778,9 @@ function runnersAt(repo, ref) {
       let text; try { text = execFileSync('git', ['-C', repo, 'show', `${ref}:${f}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: MAX_FILE * 2 }); } catch { continue; }
       const w = text.length > MAX_FILE ? { bad: 'too large' } : workflowEntries(text);
       if (w.bad) continue;
-      for (const e of w.entries) {
-        if (/^jobs\.[^.]+\.runs-on(\[\])?$/.test(e.path)) for (const l of runnerLabels(e.value) || []) used.add(l);
-        else if (/^jobs\.[^.]+\.strategy\.matrix\.[^.[]+(\[\])?$/.test(e.path)) for (const l of (/\[\]$/.test(e.path) ? [e.value] : flowList(e.value))) used.add(l);
-      }
+      const read = runnerMatrixKeys(w.entries);
+      for (const e of w.entries) if (/^jobs\.[^.]+\.runs-on(\[\])?$/.test(e.path)) for (const l of runnerLabels(e.value) || []) used.add(l);
+      for (const [k, vs] of matrixValues(w.entries)) if (read.has(k)) for (const l of vs) used.add(l);
     }
   } catch { /* nothing read: no label counts as used */ }
   RUNNERS_AT.set(key, used);
@@ -786,7 +800,7 @@ function workflowSafe(file, oldText, newText, usedAtBase = new Set()) {
   const publishing = new Set([...touched].filter((job) => [a.entries, b.entries].some((list) => publishes(list.filter((e) => jobOf(e.path) === job).map((e) => e.text).join('\n')))));
   const runsOnAt = b.entries.filter((e) => /^jobs\.[^.]+\.runs-on(\[\])?$/.test(e.path));
   const selfHosted = new Set(runsOnAt.filter((e) => (runnerLabels(e.value) || []).includes('self-hosted')).map((e) => jobOf(e.path)));
-  const runnerKeys = new Set(runsOnAt.flatMap((e) => [...String(e.value).matchAll(/\bmatrix\.([A-Za-z0-9_-]+)/g)].map((m) => `${jobOf(e.path)}.${m[1]}`)));
+  const runnerKeys = runnerMatrixKeys(b.entries), headMatrix = matrixValues(b.entries);
   const notGitHubs = (labels) => labels.filter((l) => l !== 'self-hosted' && !GH_HOSTED.test(l) && !usedAtBase.has(l));
   const farAway = (where, far) => `${where}: a runner GitHub does not host (${far.join(', ').slice(0, 80)}), and no workflow here used it before: the job, and the secrets it reads, would run on a machine GitHub does not run`;
   for (const job of publishing) why.push(`job ${job} publishes or tags, and it changed`);
@@ -804,6 +818,8 @@ function workflowSafe(file, oldText, newText, usedAtBase = new Set()) {
       if (add && /self-hosted/.test(e.text) && !/github\.repository/.test(e.text) && !priv) why.push(`${p}: a self-hosted runner in a repository GitHub does not say is private (a stranger's pull request would run on that machine)`);
       if (add && !selfHosted.has(jobOf(p))) {
         const ls = runnerLabels(e.value), far = notGitHubs(ls || []);
+        const viaMatrix = [...String(e.value).matchAll(/\bmatrix\.([A-Za-z0-9_-]+)/g)].flatMap((m) => headMatrix.get(`${jobOf(p)}.${m[1]}`) || []);
+        far.push(...notGitHubs(viaMatrix).filter((l) => !far.includes(l)));
         if (ls === null) why.push(`${p}: a runner named by an expression this check cannot read`);
         else if (far.length) why.push(farAway(p, far));
       }

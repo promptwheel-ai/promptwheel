@@ -527,6 +527,13 @@ test('run: a runner GitHub does not host, that no workflow here used before, is 
   owner('a matrix value added that names a runner GitHub does not host', { [W]: MX.replace('os: [ubuntu-latest]', `os: [ubuntu-latest, ${BS}]`) }, BS, { base: { [W]: MX } });
   ok('...one GitHub hosts', { [W]: MX.replace('os: [ubuntu-latest]', 'os: [ubuntu-latest, windows-latest]') }, { base: { [W]: MX } });
   ok('...and a value added to a key no runner reads', { [W]: MX.replace('node: [18, 20]', 'node: [18, 20, 22]') }, { base: { [W]: MX } });
+  // a runs-on that comes to read a matrix key makes each value it holds a runner, the old ones too
+  const KEYED = 'name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [' + BS + ']\n    steps:\n      - run: npm test\n';
+  owner('a runs-on moved to read a matrix key that holds a runner GitHub does not host', { [W]: KEYED.replace('runs-on: ubuntu-latest', 'runs-on: ${{ matrix.os }}') }, BS, { base: { [W]: KEYED } });
+  ok('...one that holds only GitHub\'s', { [W]: KEYED.replace(BS, 'ubuntu-latest, macos-latest').replace('runs-on: ubuntu-latest', 'runs-on: ${{ matrix.os }}') }, { base: { [W]: KEYED.replace(BS, 'ubuntu-latest, macos-latest') } });
+  // a matrix value no runner read at the base is no runner this repository used
+  owner('a runner that only a matrix key no runner reads held before', { [W]: CI_WF.replace('runs-on: ubuntu-latest', `runs-on: ${BS}`) },
+    BS, { base: { '.github/workflows/lint.yml': `name: lint\non: [push]\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [${BS}]\n    steps:\n      - run: echo ok\n` } });
   // the self-hosted rule is as before: a runner picked by the repository's name in an expression stays known-safe
   ok('a self-hosted runner where GitHub says the repository is private', { [W]: CI_WF.replace('runs-on: ubuntu-latest', 'runs-on: [self-hosted, fleet]') }, { priv: true });
 });
