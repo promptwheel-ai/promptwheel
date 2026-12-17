@@ -32,6 +32,33 @@
       "gamingCheck": false
     },
     {
+      "name": "test_count",
+      "cmd": "grep -rIoE \"\\b(t|Deno|QUnit)\\.test ?\\(|(\\.|->)?\\b(it|test|describe) ?\\(|def test_|function test[[:upper:]_][[:alnum:]_]*\\(|#\\[Test\\b|\\*[[:space:]]*@test\\b|func (Test|Fuzz)[[:alnum:]_]*\\(|func \\([^)]*\\) Test[[:alnum:]_]*\\(|#\\[([[:alnum:]_]+::)*(test|rstest|test_case)\\b|\\b(it|specify|scenario|test) [\\\"']|\\bit \\{|@(Test|ParameterizedTest|RepeatedTest)\\b|\\[(Fact|Theory|Test|TestMethod|TestCase|DataTestMethod)[](]|func test[[:upper:]][[:alnum:]_]*\\(\\)|\\b(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|TEST_CASE|TEST_CASE_METHOD|SCENARIO|BOOST_AUTO_TEST_CASE|BOOST_FIXTURE_TEST_CASE) ?\\(|\\badd_test ?\\(\" --include=\"*.js\" --include=\"*.jsx\" --include=\"*.ts\" --include=\"*.tsx\" --include=\"*.mjs\" --include=\"*.cjs\" --include=\"*.mts\" --include=\"*.cts\" --include=\"*.vue\" --include=\"*.svelte\" --include=\"*.py\" --include=\"*.go\" --include=\"*.rs\" --include=\"*.rb\" --include=\"*.java\" --include=\"*.kt\" --include=\"*.cs\" --include=\"*.swift\" --include=\"*.ex\" --include=\"*.exs\" --include=\"*.php\" --include=\"*.c\" --include=\"*.h\" --include=\"*.cc\" --include=\"*.cpp\" --include=\"*.cxx\" --include=\"*.hpp\" --include=\"*.hh\" --include=\"*.hxx\" --include=\"*.cmake\" --include=\"CMakeLists.txt\" --exclude-dir=node_modules --exclude-dir=.promptwheel --exclude-dir=.git --exclude-dir=dist --exclude-dir=build --exclude-dir=coverage --exclude-dir=.next --exclude-dir=out --exclude-dir=lib-cov --exclude-dir=__pycache__ --exclude-dir=.pytest_cache --exclude-dir=target --exclude-dir=.venv --exclude-dir=venv --exclude=promptwheel.config.json . 2>/dev/null | grep -vE \":(\\.|->)(it|test|describe) ?\\($|\\.(c|h|cc|cpp|cxx|hpp|hh|hxx):(\\.|->)?(it|test|describe) ?\\($|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(func test[[:upper:]][[:alnum:]_]*\\(\\))$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|swift|ex|exs|php|cmake):(\\b(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|TEST_CASE|TEST_CASE_METHOD|SCENARIO|BOOST_AUTO_TEST_CASE|BOOST_FIXTURE_TEST_CASE) ?\\()$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|swift|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx):(\\badd_test ?\\()$|(^|/)(vendor|vendored|third_party|third-party|thirdparty|deps|external|extern)/.*\\.(c|h|cc|cpp|cxx|hpp|hh|hxx):\" | wc -l | tr -d \" \"",
+      "extract": "number",
+      "direction": "up",
+      "guard": true,
+      "gamingCheck": false,
+      "allowable": "flag"
+    },
+    {
+      "name": "skipped_tests",
+      "cmd": "grep -rIoE \"\\bx(it|test|describe) ?\\(|@pytest\\.mark\\.(skip|xfail)|@unittest\\.skip|\\bt\\.Skip(f|Now)?\\(|#\\[ignore|\\bx(it|describe|context|specify) [\\\"']|@(Disabled|Ignore)\\b|Skip ?= ?\\\"|\\[Ignore[](]|markTest(Skipped|Incomplete)\\(|\\.skip ?\\(|\\.only ?\\(|^[[:space:]]*skip([[:space:]]+['\\\"]|\\(|[[:space:]]*$)|@(module)?tag[[:space:]]+:?skip\\b|XCTSkip(If|Unless)?\\(|\\bGTEST_SKIP ?\\(|\\bDISABLED_[[:alnum:]_]+|doctest::skip|PROPERTIES[^)#]*[[:space:]]DISABLED +(TRUE|ON|1)\\b\" --include=\"*.js\" --include=\"*.jsx\" --include=\"*.ts\" --include=\"*.tsx\" --include=\"*.mjs\" --include=\"*.cjs\" --include=\"*.mts\" --include=\"*.cts\" --include=\"*.vue\" --include=\"*.svelte\" --include=\"*.py\" --include=\"*.go\" --include=\"*.rs\" --include=\"*.rb\" --include=\"*.java\" --include=\"*.kt\" --include=\"*.cs\" --include=\"*.swift\" --include=\"*.ex\" --include=\"*.exs\" --include=\"*.php\" --include=\"*.c\" --include=\"*.h\" --include=\"*.cc\" --include=\"*.cpp\" --include=\"*.cxx\" --include=\"*.hpp\" --include=\"*.hh\" --include=\"*.hxx\" --include=\"*.cmake\" --include=\"CMakeLists.txt\" --exclude-dir=node_modules --exclude-dir=.promptwheel --exclude-dir=.git --exclude-dir=dist --exclude-dir=build --exclude-dir=coverage --exclude-dir=.next --exclude-dir=out --exclude-dir=lib-cov --exclude-dir=__pycache__ --exclude-dir=.pytest_cache --exclude-dir=target --exclude-dir=.venv --exclude-dir=venv --exclude=promptwheel.config.json . 2>/dev/null | grep -vE \"\\.(go|rs|rb|java|kt|cs|swift|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(\\.skip ?\\()$|\\.(py|go|rs|rb|java|kt|cs|swift|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(\\.only ?\\()$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|java|kt|cs|swift|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):([[:space:]]*skip([[:space:]]+['\\\"]|\\(|[[:space:]]*$))$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|swift|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(@(module)?tag[[:space:]]+:?skip\\b)$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(XCTSkip(If|Unless)?\\()$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|swift|ex|exs|php|cmake):(\\bGTEST_SKIP ?\\(|\\bDISABLED_[[:alnum:]_]+|doctest::skip)$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|swift|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx):(PROPERTIES[^)#]*[[:space:]]DISABLED +(TRUE|ON|1)\\b)$|(^|/)(vendor|vendored|third_party|third-party|thirdparty|deps|external|extern)/.*\\.(c|h|cc|cpp|cxx|hpp|hh|hxx):\" | wc -l | tr -d \" \"",
+      "extract": "number",
+      "direction": "down",
+      "guard": true,
+      "gamingCheck": false,
+      "allowable": "flag"
+    },
+    {
+      "name": "suppressions",
+      "cmd": "grep -rIoE \"eslint-disable|@ts-(ignore|nocheck)|# ?type: ?ignore|# ?noqa|# ?nosec|//nolint|#!?\\[allow\\(|phpcs:(ignore|disable)|@phpstan-ignore|@psalm-suppress|@(file:)?Suppress(Warnings)?\\(|#pragma warning disable|\\[SuppressMessage|rubocop:disable|swiftlint:disable|credo:disable|\\bNOLINT|#pragma (GCC|clang) diagnostic ignored|#pragma warning ?\\( ?disable|cppcheck-suppress\" --include=\"*.js\" --include=\"*.jsx\" --include=\"*.ts\" --include=\"*.tsx\" --include=\"*.mjs\" --include=\"*.cjs\" --include=\"*.mts\" --include=\"*.cts\" --include=\"*.vue\" --include=\"*.svelte\" --include=\"*.py\" --include=\"*.go\" --include=\"*.rs\" --include=\"*.rb\" --include=\"*.java\" --include=\"*.kt\" --include=\"*.cs\" --include=\"*.swift\" --include=\"*.ex\" --include=\"*.exs\" --include=\"*.php\" --include=\"*.c\" --include=\"*.h\" --include=\"*.cc\" --include=\"*.cpp\" --include=\"*.cxx\" --include=\"*.hpp\" --include=\"*.hh\" --include=\"*.hxx\" --include=\"*.cmake\" --include=\"CMakeLists.txt\" --exclude-dir=node_modules --exclude-dir=.promptwheel --exclude-dir=.git --exclude-dir=dist --exclude-dir=build --exclude-dir=coverage --exclude-dir=.next --exclude-dir=out --exclude-dir=lib-cov --exclude-dir=__pycache__ --exclude-dir=.pytest_cache --exclude-dir=target --exclude-dir=.venv --exclude-dir=venv --exclude=promptwheel.config.json . 2>/dev/null | grep -vE \"\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|swift|ex|exs|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(phpcs:(ignore|disable)|@phpstan-ignore|@psalm-suppress)$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|cs|swift|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(@(file:)?Suppress(Warnings)?\\()$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|swift|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(#pragma warning disable|\\[SuppressMessage)$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|java|kt|cs|swift|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(rubocop:disable)$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|ex|exs|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(swiftlint:disable)$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|swift|php|c|h|cc|cpp|cxx|hpp|hh|hxx|cmake):(credo:disable)$|\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte|py|go|rs|rb|java|kt|cs|swift|ex|exs|php|cmake):(\\bNOLINT|#pragma (GCC|clang) diagnostic ignored|#pragma warning ?\\( ?disable|cppcheck-suppress)$|(^|/)(vendor|vendored|third_party|third-party|thirdparty|deps|external|extern)/.*\\.(c|h|cc|cpp|cxx|hpp|hh|hxx):\" | wc -l | tr -d \" \"",
+      "extract": "number",
+      "direction": "down",
+      "guard": true,
+      "report": "no-win",
+      "gamingCheck": false
+    },
+    {
       "name": "lifecycle_scripts",
       "cmd": "node .promptwheel/packs/supply-chain/scan.mjs lifecycle .",
       "extract": "number",
@@ -111,7 +138,8 @@
       "paths": [
         ".github/workflows/**"
       ],
-      "reason": "workflows run with the repository secrets; change them in a separate, reviewed change"
+      "allowable": "flag",
+      "reason": "workflows run with the repository secrets; they change with a reason from a person (--allow), never as a side effect of a change"
     },
     {
       "name": "registry-config-frozen",
@@ -167,7 +195,8 @@
         ".claude/settings.local.json",
         ".sawbuck/**"
       ],
-      "reason": "the hooks that enforce the contract are wired by a person, not detached by the agent"
+      "allowable": "flag",
+      "reason": "the hooks that enforce the contract change with a reason from a person (--allow), and are never detached by the agent"
     },
     {
       "name": "contract-frozen",
