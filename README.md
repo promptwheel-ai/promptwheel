@@ -142,8 +142,8 @@ A mandate is deterministic (a path match on the diff, and for an opted-in rule a
 
 **Known-safe edits (`"knownSafe": true` on a mandate, 0.8.26).** Where a mandate opts in, in the base's contract as well
 as the head's, the merge gate's known-safe edits of a workflow or a release.json pass and every other change still fails:
-- in a workflow: a name, a timeout, concurrency, a runner (a self-hosted one only where GitHub's event says the
-  repository is private), `continue-on-error` taken away or set to false, a matrix value added, and the same action from
+- in a workflow: a name, a timeout, concurrency, a runner GitHub hosts or one a workflow here already used (a self-hosted one only where GitHub's event says the
+  repository is private; since 0.9.2 a runner GitHub does not host, another company's or a custom label, needs the owner), `continue-on-error` taken away or set to false, a matrix value added, and the same action from
   an allowlisted org pinned by a full commit;
 - in release.json: a check added, and keys other than release, after_release, again, tag, remote, branch, moving_tag,
   github_release, version, prepare, ships and way_back.
