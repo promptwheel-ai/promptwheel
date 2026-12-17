@@ -1466,6 +1466,28 @@ test('skipped-tests tripwire: a call to exit( is not a skipped test (contract-re
   rmSync(d, { recursive: true, force: true });
 });
 
+test('skipped-tests tripwire: node:test\'s { skip } and { todo } options on a test call are skips; a query\'s { skip: n } and { skip: false } are not (dogfood-probes, 2026-12-16: a { skip: true } passed sawbuck\'s own contract)', () => {
+  const d = mkdtempSync(join(tmpdir(), 'pw-skipopt-'));
+  const g = (a) => execFileSync('git', a, { cwd: d });
+  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(d, 'a.test.mjs'), [
+    "import { test, describe } from 'node:test';",
+    "test('a', { skip: true }, () => {});",                                              // 1
+    "test('b (two)', { timeout: 5000, skip: process.platform === 'win32' }, () => {});", // 2: another key first, parentheses in the name
+    "describe('c', { todo: 'later' }, () => {});",                                       // 3
+    "t.test('d', {skip:'why'}, () => {});",                                              // 4: tap's t.test, no spaces
+    "test('e', { skip: false }, () => {});",                                             // not a skip
+    "test('f', () => { const r = query({ skip: 5 }); });",                               // a query's skip in a test's body
+    "test('g', () => {});",
+  ].join('\n') + '\n');
+  writeFileSync(join(d, 'app.js'), 'const rows = db.user.findMany({ skip: 10, take: 5 });\nconst opts = { skip: true };\n');   // app code: no test call
+  writeFileSync(join(d, 'x.py'), "test('a', { skip: True })\n");   // not JavaScript
+  assert.equal(pw(d, ['init']).code, 0);
+  const cmd = JSON.parse(readFileSync(join(d, 'promptwheel.config.json'), 'utf8')).metrics.find((m) => m.name === 'skipped_tests').cmd;
+  assert.equal(execFileSync('bash', ['-c', cmd], { cwd: d, encoding: 'utf8' }).trim(), '4', 'a, b, c and d; not e, f, the app code or the Python file');
+  rmSync(d, { recursive: true, force: true });
+});
+
 test('default init config: one more lint silencer is a note, not a send-back (contract-replay 2026-11-12: 13 of 17 count send-backs on real commits were a person adding eslint-disable, #[allow] or //nolint in ordinary work); a gutted suite still fails', () => {
   const d = mkdtempSync(join(tmpdir(), 'pw-note-'));
   const g = (a) => execFileSync('git', a, { cwd: d });
