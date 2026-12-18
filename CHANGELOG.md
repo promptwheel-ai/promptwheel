@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.2 (2026-12-17): a contract can't be loosened by the change it judges
+
+- **A change that takes a contract rule out or loosens it needs a person's reason.** A contract written before
+  `contract-frozen` let a change of its own take a rule out, narrow it, let it take a reason or opt it into known-safe
+  edits, and the next change was then judged by the weaker contract. Now such a change is held as the contract's own
+  rule: on `contract-frozen` where the contract has one, else as `contract-frozen` with `implicit: true`. Only a
+  person's `--allow` lets it through, never a trailer. What was loosened is in `weakens`, and the terminal report and
+  the pull request comment say it. Stricter stays free: a rule or a path added, a reason taken away, a rule renamed
+  with its paths.
+- **A runner GitHub does not host is not a known-safe workflow edit**, unless a workflow here already used it at the
+  base. A job moved from `ubuntu-latest` to a third party's runner read as known-safe, though the job and the secrets
+  it reads then run on that company's machines. Now a runner edit is known-safe only where each new label is GitHub's
+  (`ubuntu-*`, `windows-*`, `macos-*`) or one a workflow here already used. That holds whether the label is plain,
+  quoted, in a list, in an expression or in a matrix value a runner reads (and a `runs-on` changed to read a matrix
+  key checks the values that key holds). A custom label alone is caught too. A runner that says `self-hosted` keeps
+  its own rule.
+- **node:test's `{ skip }` and `{ todo }` options count as skipped tests.** The skipped-tests tripwire read `.skip(`,
+  `.only(` and `xit(`, so `test('x', { skip: true }, fn)` passed it. A JavaScript entry now counts a `test`, `it` or
+  `describe` call whose options object, on the same line, sets `skip` or `todo` to anything but `false`. A query's
+  `{ skip: 10 }` in app code is not a skip. Contracts written before this keep the old command; `sawbuck contract`
+  writes the new one once it takes this engine.
+- **Fixed: a class inside a Python method ends at the next method**, not at the file's next class. A stub class
+  written inside a test method took the method's own class away from every test after it.
+
 ## 0.9.1 (2026-12-14): a command stopped at its time limit says so
 
 - **A guard stopped at its time limit says so, and names `timeoutSec`.** Each measured command may run for its metric's
