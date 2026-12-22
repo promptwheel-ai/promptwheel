@@ -512,16 +512,20 @@ function measureBase(repo, base, cfg, repeat, dir) {
   const how = [git(['rev-parse', `${base}^{tree}`], repo), cfg.metrics.map((m) => [m.name, m.cmd ?? null, m.extract ?? 'number', m.allowNonzero === true, m.timeoutSec ?? null]), measuredWith(cfg), repeat, TOOL_VERSION, process.platform];
   const file = join(abs, `${createHash('sha256').update(JSON.stringify(how)).digest('hex').slice(0, 32)}.json`);
   const whole = (xs) => Array.isArray(xs) && xs.length === repeat && xs.every((x) => typeof x === 'number' && Number.isFinite(x));
+  // A cache hit must supply the same evidence as a fresh base. Older records have no durations.
+  // Rebuild an incomplete record instead of silently giving the head the hang timeout.
+  const durations = (xs, m) => whole(xs) && xs.every((t) => t >= 0 && t <= (m.timeoutSec ?? TIME_LIMIT.hangSec));
   try {
     const kept = JSON.parse(readFileSync(file, 'utf8'));
-    if (kept && typeof kept.at === 'string' && cfg.metrics.every((m) => whole(kept.samples && kept.samples[m.name]))) {
+    if (kept && typeof kept.at === 'string' && cfg.metrics.every((m) =>
+      whole(kept.samples?.[m.name]) && durations(kept.times?.[m.name], m))) {
       const samples = {};
-      for (const m of cfg.metrics) { samples[m.name] = kept.samples[m.name]; exitCodes.set(samples[m.name], (kept.codes && kept.codes[m.name]) || []); runTimes.set(samples[m.name], (kept.times && kept.times[m.name]) || []); }
+      for (const m of cfg.metrics) { samples[m.name] = kept.samples[m.name]; exitCodes.set(samples[m.name], (kept.codes && kept.codes[m.name]) || []); runTimes.set(samples[m.name], kept.times[m.name]); }
       return { samples, at: kept.at };
     }
   } catch { /* nothing kept for this tree yet, or a file that does not read: measure */ }
   const samples = measureAt(repo, base, cfg, repeat);
-  if (!setupFails.get(samples) && cfg.metrics.every((m) => whole(samples[m.name]) && !failNotes.get(samples[m.name]))) {
+  if (!setupFails.get(samples) && cfg.metrics.every((m) => whole(samples[m.name]) && durations(runTimes.get(samples[m.name]), m) && !failNotes.get(samples[m.name]))) {
     try {
       mkdirSync(abs, { recursive: true });
       const tmp = `${file}.${process.pid}.tmp`;

@@ -259,3 +259,27 @@ test('no timeoutSec: the base cache keeps the base\'s time, so a head checked ag
     assert.equal(second.baseSec, kept.times.tests_passing[0]);
   } finally { rmSync(cache, { recursive: true, force: true }); }
 }));
+
+test('base cache: remeasure incomplete or invalid timings before choosing a head limit', () => {
+  const cache = mkdtempSync(join(tmpdir(), 'pw-time-cache-'));
+  const { d, put } = repo28({ linkNodeModules: false, metrics: [unset()] });
+  try {
+    put('count.sh', 'echo 5\n'); commitAll(d, 'base');
+    put('count.sh', 'echo 6\n'); commitAll(d, 'head');
+    const read = () => check({ repo: d, base: 'HEAD~1', head: 'HEAD', baseCache: cache });
+    assert.equal(read().baseMeasured, undefined);
+    const file = join(cache, readdirSync(cache)[0]);
+    const good = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(read().baseMeasured, good.at);
+    for (const times of [undefined, {}, '0.2', [], [0, 1], [-1], [null], [1e20]]) {
+      writeFileSync(file, JSON.stringify({ ...good, times: times === undefined ? undefined : { tests_passing: times } }));
+      const report = read();
+      assert.equal(report.baseMeasured, undefined, JSON.stringify(times));
+      assert.equal(report.metrics[0].after, 6);
+      const repaired = JSON.parse(readFileSync(file, 'utf8'));
+      assert.equal(repaired.times.tests_passing.length, 1);
+      assert.ok(Number.isFinite(repaired.times.tests_passing[0]) && repaired.times.tests_passing[0] >= 0);
+      assert.equal(read().baseMeasured, repaired.at);
+    }
+  } finally { rmSync(cache, { recursive: true, force: true }); rmSync(d, { recursive: true, force: true }); }
+});
