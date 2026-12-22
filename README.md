@@ -1,6 +1,6 @@
 # PromptWheel
 
-**You want [Sawbuck](https://github.com/sawbuck-ai/sawbuck).** `npx -y sawbuck demo` shows it catch an agent that edits a test to go green, then pass the real fix, in about a minute, with nothing to set up.
+**You want [Sawbuck](https://github.com/sawbuck-ai/sawbuck).** `npx -y sawbuck@latest demo` shows it catch an agent that edits a test to go green, then pass the real fix, in seconds, with nothing to set up.
 
 PromptWheel is the engine inside Sawbuck. For the check, the hooks, the memory and the improve loop, use Sawbuck (`npx -y sawbuck contract`; the loop is `sawbuck improve`). This README documents the engine for those who call it directly: its library API, its Action, and its contract format.
 

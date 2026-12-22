@@ -4050,7 +4050,7 @@ function dispatch() {
     const help = !cmd || cmd === '--help' || cmd === '-h' || cmd === 'help';
     if (!help) console.error(`unknown command: ${cmd}`);
     console.log([
-      'You want Sawbuck, the tool built on this engine: npx -y sawbuck demo shows it catch an agent that edits a test to go green, then pass the real fix (github.com/sawbuck-ai/sawbuck).',
+      'You want Sawbuck, the tool built on this engine: npx -y sawbuck@latest demo shows it catch an agent that edits a test to go green, then pass the real fix (github.com/sawbuck-ai/sawbuck).',
       '',
       'PromptWheel: a deterministic, zero-LLM check for your coding loop. It proves every change earned its win by re-running the result from the agent\'s source edits alone, so a green that came from editing the test reads GAMED.',
       '',
