@@ -1789,6 +1789,17 @@ function gateInner(repo, opts) {
       const note = (ev.ran === 'head' && noteB && noteB.cause === 'timed-out') ? noteB : (failNotes.get(after[m.name]) || noteB);
       if (note) { const { tail, ...hint } = note; Object.assign(ev, hint); }
     }
+    // a counting guard stopped at its time limit reads null, so it is unmeasurable, not inert, and had no hint: the gate
+    // said "regressed" and "loosen that guard" (promptwheel's own dogfood, 2026-12-22). `stoppedAt` is the ref or refs
+    // that were stopped; `ran` the one that measured, if one did.
+    if (!ev.inert && ev.status === 'unmeasurable' && m.cmd !== PLACEHOLDER_TEST) {
+      const nb = failNotes.get(before[m.name]), na = failNotes.get(after[m.name]);
+      const sb = ev.before == null && nb && nb.cause === 'timed-out', sa = ev.after == null && na && na.cause === 'timed-out';
+      if (sb || sa) {
+        ev.cause = 'timed-out'; ev.limitSec = (sb ? nb : na).limitSec; ev.stoppedAt = sb && sa ? 'both' : sb ? 'base' : 'head';
+        if (ev.before != null) ev.ran = 'base'; else if (ev.after != null) ev.ran = 'head';
+      }
+    }
     // AN EARLIER STATE THAT COULD NOT BE RUN IS NOT AN EARLIER STATE THAT FAILED. Both commits are measured with what
     // is installed now. A change that removes a tool the earlier tests need (and rewrites the script or the settings
     // that used it) leaves the earlier state unable to start, and the move reads "failing, then passing". The measure
@@ -2732,6 +2743,9 @@ function writeAgentBlock(repo) {
 
 const short = (repo, ref) => { try { return git(['rev-parse', '--short', ref], repo); } catch { return ref; } };
 
+// a fail whose every failing guard was stopped at its time limit and measured nothing: none regressed, and loosening
+// one is the wrong fix
+const stoppedOnly = (r) => { const bad = r.verdict === 'fail' && !r.mandates ? r.metrics.filter((m) => m.guard && !m.ok) : []; return bad.length > 0 && bad.every((m) => m.status === 'unmeasurable' && m.cause === 'timed-out'); };
 const wouldHave = (status) => (status === 'unmeasurable' ? 'been unmeasurable' : status);
 // What a failing guard printed last, and what its copy did not get: for the terminal and for the step's log. Never for
 // the comment or the summary: a runner hides its secrets in a log, and nothing hides them in a comment.
@@ -2760,6 +2774,7 @@ function printHuman(r) {
     else if (m.inert && m.cause === 'timed-out' && m.ran !== 'both') console.log(`      ⚠ "${m.name}" was stopped at its time limit (${m.limitSec} s) before it finished, ${m.ran ? `at the ${m.ran === 'base' ? 'head' : 'base'} ref (it ran and failed at the ${m.ran} ref)` : 'at both refs'}, so it measured nothing here. If it needs longer, set "timeoutSec" (seconds) on this metric in promptwheel.config.json, then check again`);
     else if (m.inert && m.ran === 'both') console.log(`      ⚠ "${m.name}" ran and failed before and after this change, so it guards nothing here. Fix the failing tests, or the command, before trusting a pass`);
     else if (m.inert) console.log(`      ⚠ "${m.name}" ${m.ran ? `ran and failed at the ${m.ran} ref and did not run at the other` : 'never ran (same value at both refs)'}: its command needs a build/deps first, or is not your real test command. Fix: promptwheel init, or set setup/linkDirs in promptwheel.config.json`);
+    if (!m.inert && m.status === 'unmeasurable' && m.cause === 'timed-out') console.log(`      ⚠ "${m.name}" was stopped at its time limit (${m.limitSec} s) before it finished, ${m.stoppedAt === 'both' ? 'at both refs' : `at the ${m.stoppedAt} ref${m.ran ? ` (it measured at the ${m.ran} ref)` : ''}`}, so it measured nothing here. If it needs longer, set "timeoutSec" (seconds) on this metric in promptwheel.config.json, then check again`);
     for (const l of outputSaid(m)) console.log(`      ${l}`);
     if (m.gamed === true) console.log(`      GAMED: ${m.gamingReason}`);
     else if (m.gamed === false && m.status === 'inconclusive' && m.gamingReason) console.log(`      ≈ not counted as a win: ${m.gamingReason}`);
@@ -2776,7 +2791,7 @@ function printHuman(r) {
     : `  GAMED, the check was weakened: the guard "${w.name}" was ${w.change === 'guard-removed' ? 'removed' : w.change === 'guard-edited' ? 'edited' : 'disabled'} in this change and it would have ${wouldHave(w.status)} at head (not earned)`);
   if (r.testCommand) console.log(`  ⚠ this change alters which test command is found here (\`${r.testCommand.judgedBy}\` before it, ${r.testCommand.changeFinds ? `\`${r.testCommand.changeFinds}\`` : 'none'} after). With no contract it is judged by the one found before it; the next change is judged by the new one. To name your own: promptwheel init`);
   if (r.gate && r.gate.changed) console.log(`  ⚠ gate definition changed in this change (fingerprint ${r.gate.fingerprint.base} -> ${r.gate.fingerprint.head}): a metric, guard, evaluatorPath, mandate, or the setup, env or linked dirs they are measured with was added, removed or edited; review promptwheel.config.json as part of the diff`);
-  const failReason = r.mandates ? ', a mandate was violated (a protected path changed)' : ', a guarded metric regressed (beyond noise)';
+  const failReason = r.mandates ? ', a mandate was violated (a protected path changed)' : stoppedOnly(r) ? ', a guard was stopped at its time limit and measured nothing' : ', a guarded metric regressed (beyond noise)';
   console.log(`\n  VERDICT: ${r.verdict.toUpperCase()}${r.verdict === 'fail' ? failReason : r.verdict === 'gamed' ? ', a metric "improved" by editing the tests, config or grader, not the source' : r.verdict === 'inconclusive' ? ', a guard is inert (measured nothing); a pass cannot be certified' : ''}`);
   const how = allowFlag(r), each = allowNames(r) ? ' (more than one thing: a reason lets through only what it names)' : '';
   const left = r.allowed ? (r.allowable || []).filter((l) => !r.allowed.cleared.includes(l)) : [];
@@ -2790,7 +2805,7 @@ function printHuman(r) {
     if (fell.length) for (const l of wayOut(r, fell, how)) console.log('  ' + l);
     else console.log(`  intentional? this guard accepts a person's declared reason: promptwheel run ${how} passes with the reason on the record${each || ` (${r.metrics.filter((m) => m.allowable).map((m) => m.name).join(', ')})`}`);
   }
-  else if (r.verdict === 'fail') console.log('  intentional? loosen that guard locally in promptwheel.config.json (guard:false, or override the inherited metric by name)');
+  else if (r.verdict === 'fail' && !stoppedOnly(r)) console.log('  intentional? loosen that guard locally in promptwheel.config.json (guard:false, or override the inherited metric by name)');
   if (r.allowed && r.allowed.cleared.length) console.log(`  ✓ allowed: ${r.allowed.cleared.join(', ')} acknowledged as an intentional change, recorded (Promptwheel-Allow: ${r.allowed.reason})`);
   if (left.length) console.log(`  not let through: ${left.join(', ')}. A reason lets through only what it names when there is more than one thing. To accept them all: promptwheel run ${how}`);
   console.log('');
@@ -2931,7 +2946,7 @@ function renderMarkdown(r, o = {}) {
   const sIcon = { improved: '🟢', regressed: '🔴', unchanged: '⚪', inconclusive: '🟡', unmeasurable: '⚫' };
   const rows = r.metrics.map((m) => {
     const d = m.delta == null ? 'n/a' : (m.delta > 0 ? `+${m.delta}` : `${m.delta}`);
-    const status = m.gamed === true ? `🚩 gamed (${(m.retained * 100).toFixed(0)}% survives source-only)` : `${sIcon[m.status] || ''} ${m.status}${m.inert ? (m.cause === 'timed-out' && m.ran !== 'both' ? ' ⚠ stopped at its time limit' : ' ⚠ never passes') : ''}`;
+    const status = m.gamed === true ? `🚩 gamed (${(m.retained * 100).toFixed(0)}% survives source-only)` : `${sIcon[m.status] || ''} ${m.status}${m.inert ? (m.cause === 'timed-out' && m.ran !== 'both' ? ' ⚠ stopped at its time limit' : ' ⚠ never passes') : m.status === 'unmeasurable' && m.cause === 'timed-out' ? ' ⚠ stopped at its time limit' : ''}`;
     return `| ${m.guard ? '🛡️ ' : ''}${m.name} | ${m.before} | ${m.after} | ${d} | ${status} | ${m.confidence} |`;
   }).join('\n');
   // The gamed sentence names no one: the change may be a person's (2026-11-22: it said "the agent edited"). Where the
@@ -2946,7 +2961,7 @@ function renderMarkdown(r, o = {}) {
     ? ['>', '> Put the files back and fix the source, and push. Or, if the file itself was wrong:', '>', `> ${mdAccept(r)}`,
        ...(r.protects ? ['>', '> Changing the workflow, the contract or this check is not a way through: those changes are sent back too.'] : [])]
     : [];
-  const said = r.verdict === 'gamed' ? gamedSaid : r.verdict === 'fail' ? (r.mandates ? '> ⛔ A protected path changed. This is a hard rule; no metric result clears it.' : '> ❌ A 🛡️ guarded metric regressed beyond the noise band.') : r.verdict === 'inconclusive' ? (r.metrics.some((m) => m.inert) && r.metrics.every((m) => !m.inert || m.ran === 'both') ? '> 🟡 A 🛡️ guarded check is **inert**, it fails before and after this change, so nothing was actually verified. Fix it before trusting a pass.' : '> 🟡 A 🛡️ guarded check is **inert**, it never runs, so nothing was actually verified. Fix its command before trusting a pass.') : '> ✅ No guarded metric regressed.';
+  const said = r.verdict === 'gamed' ? gamedSaid : r.verdict === 'fail' ? (r.mandates ? '> ⛔ A protected path changed. This is a hard rule; no metric result clears it.' : stoppedOnly(r) ? '> ❌ A 🛡️ guarded check was stopped at its time limit and measured nothing. If it needs longer, raise its `timeoutSec` in promptwheel.config.json.' : '> ❌ A 🛡️ guarded metric regressed beyond the noise band.') : r.verdict === 'inconclusive' ? (r.metrics.some((m) => m.inert) && r.metrics.every((m) => !m.inert || m.ran === 'both') ? '> 🟡 A 🛡️ guarded check is **inert**, it fails before and after this change, so nothing was actually verified. Fix it before trusting a pass.' : '> 🟡 A 🛡️ guarded check is **inert**, it never runs, so nothing was actually verified. Fix its command before trusting a pass.') : '> ✅ No guarded metric regressed.';
   // a gamed win and a check that measured nothing have no "needs a look" line of their own: their sentence stays in view
   const inView = r.verdict === 'gamed' || r.verdict === 'inconclusive';
   const lost = r.metrics.flatMap((m) => (m.lostIn || []).map((w) => `> ℹ️ **Note:** \`${w.file}\` has ${PLAIN[m.name] || m.name} (${w.before} → ${w.after}), though the repo's total did not fall.`));
