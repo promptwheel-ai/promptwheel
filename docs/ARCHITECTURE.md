@@ -116,7 +116,7 @@ Exit code: `0` = pass · `1` = fail (a guarded metric had a trusted regression, 
 
 ## Testing
 
-`npm test` (= `node --test`) runs `test/promptwheel.test.mjs` - **dep-free tests**: unit coverage of `extract`, `median`/`spread`, the `evaluate` noise/confidence logic, `renderMarkdown`, the source/non-source classifier and `judgeGaming` (imported directly), plus integration tests that spawn the real CLI or call `check()` against throwaway git repos (run pass/fail, `--working` + tree-untouched, gaming detection, evaluatorPaths, mandates, gate integrity and fingerprints, the allow trailer, zero-config, `init` presets, exit 64 on a broken config, `--version`/`--help`). No test dependencies.
+`npm test` (= `node --test`) runs `test/promptwheel*.test.mjs` (seven files, each in its own process, side by side; helpers in `test/promptwheel-helpers.mjs`) - **dep-free tests**: unit coverage of `extract`, `median`/`spread`, the `evaluate` noise/confidence logic, `renderMarkdown`, the source/non-source classifier and `judgeGaming` (imported directly), plus integration tests that spawn the real CLI or call `check()` against throwaway git repos (run pass/fail, `--working` + tree-untouched, gaming detection, evaluatorPaths, mandates, gate integrity and fingerprints, the allow trailer, zero-config, `init` presets, exit 64 on a broken config, `--version`/`--help`). No test dependencies.
 
 `npm test` also runs `test/improve-loop.test.mjs`: the tests of the loop step in `examples/improve-loop`. Each builds a small repo and runs the real step against the real engine. One test in the main file fails, and says why, if the loop or its tests go missing.
 

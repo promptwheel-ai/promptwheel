@@ -31,7 +31,7 @@ npm test          # dep-free node:test tests (unit + integration)
 node bench/flaky-bench.mjs   # labeled flaky-fixture benchmark (6 classes)
 ```
 
-Tests live in `test/promptwheel.test.mjs` (the engine) and `test/improve-loop.test.mjs` (the loop's one keeper) - keep them **dep-free** (`node:test`): import the pure helpers for unit tests, shell out to the CLI for integration. `bin/promptwheel.mjs` is the single source of behavior; **add/adjust a test with every behavior change**. The engine is importable (pure helpers exported; the CLI runs only when invoked directly) - don't break that, the tests rely on it.
+Tests live in `test/promptwheel*.test.mjs` (the engine, in seven files that `node --test` runs side by side, with their shared helpers in `test/promptwheel-helpers.mjs`; a new test goes in the file of its area, and a file that grows slow gets split again) and `test/improve-loop.test.mjs` (the loop's one keeper) - keep them **dep-free** (`node:test`): import the pure helpers for unit tests, shell out to the CLI for integration. `bin/promptwheel.mjs` is the single source of behavior; **add/adjust a test with every behavior change**. The engine is importable (pure helpers exported; the CLI runs only when invoked directly) - don't break that, the tests rely on it.
 
 ## Don'ts
 
