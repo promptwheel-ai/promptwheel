@@ -278,23 +278,45 @@ function whyFailed(text) {
 // (site-review's note of 2026-12-11). Read from the end of what was printed, colour codes out, a long line cut.
 const lastLines = (text, n = 20) => String(text || '').slice(-65536).replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim()).slice(-n).map((l) => (l.length > 300 ? `${l.slice(0, 299)}…` : l));
 const failNotes = new WeakMap();   // samples -> why the last failing run failed, and its last lines (tail)
-function runMetric(cwd, m, env, codes, notes) {
-  let stdout = '', code = 0, status = 0;
+// A measure's time limit, where its contract sets no timeoutSec. Nothing says how long the base ref should take, so
+// there a command is stopped only at hangSec, a ceiling for one that never ends. The head ref, the change being
+// checked, may take `times` what the same command took at the base, and never less than floorSec: a suite that grows
+// over months never reaches it, and a change that makes the command hang or run that much slower is stopped and
+// named. A timeoutSec in the contract is the limit at both refs. Until 2026-12-22 the limit was 300 s at both refs,
+// set in v0 with no reason kept beyond stopping a command that never ends, and promptwheel's own suite outgrew it.
+// The numbers are exported so a caller (a test) can change them for its own process.
+export const TIME_LIMIT = { hangSec: 1800, times: 3, floorSec: 300 };
+// the limit for one run of `m`, and where it came from: `set` (its timeoutSec), `base` (its time at the base ref,
+// `baseSec`), or `hang` (no number to go by)
+function limitFor(m, baseSec) {
+  if (m.timeoutSec != null) return { sec: m.timeoutSec, from: 'set' };
+  if (Number.isFinite(baseSec)) return { sec: Math.max(TIME_LIMIT.floorSec, Math.ceil(TIME_LIMIT.times * baseSec)), from: 'base', baseSec };
+  return { sec: TIME_LIMIT.hangSec, from: 'hang' };
+}
+const runTimes = new WeakMap();   // a metric's samples -> how long each run took, in seconds (null: stopped at its limit)
+// the slowest run of a measured metric, when every run finished; else undefined
+const slowestOf = (samples) => { const ts = samples && runTimes.get(samples); return ts && ts.length && ts.every(Number.isFinite) ? Math.max(...ts) : undefined; };
+const timesOf = (measured, metrics) => Object.fromEntries(metrics.map((m) => [m.name, slowestOf(measured[m.name])]));
+
+function runMetric(cwd, m, env, codes, notes, lim = limitFor(m), times) {
+  let stdout = '', code = 0, status = 0, stopped = false;
+  const t0 = Date.now();
   // Never leak the harness's own node:test context into the measured gate: a metric like
   // `node --test` would see NODE_TEST_CONTEXT, act as a child reporter, and report a bogus
   // exit code (so the gate can't be trusted when PromptWheel itself runs under a test runner).
   // nor the engine's own switch and git settings (personEnv)
   const childEnv = personEnv(env); delete childEnv.NODE_TEST_CONTEXT;
   try {
-    // timeout: a metric's own timeoutSec, 300 s where it gives none. A command stopped there is noted as that
+    // timeout: `lim`, from limitFor. A command stopped there is noted as that
     // ('timed-out', with the limit), never as tests that fail or a command that could not start: sawbuck's own suite
     // takes 13 minutes, and its check said "never ran ... needs a build/deps first" (2026-12-13).
     // maxBuffer: the default is 1 MB, and a suite that prints more than that was killed and read as failing. A real
     // repo found it (tap prints every assertion when its output is a pipe): the check said "your tests fail" about
     // a suite that passes.
-    stdout = execSync(m.cmd, { cwd, env: childEnv, shell: contractShell(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: (m.timeoutSec ?? 300) * 1000, maxBuffer: 1024 * 1024 * 1024 });
-  } catch (e) { status = e.status ?? null; code = e.status ?? 1; stdout = `${e.stdout || ''}${e.stderr || ''}`; if (notes) notes.push(e.code === 'ENOBUFS' ? { cause: 'too-much-output', detail: 'the command printed more than 1 GB, so it was stopped before it finished' } : e.code === 'ETIMEDOUT' ? { cause: 'timed-out', limitSec: m.timeoutSec ?? 300, tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) } : { ...whyFailed(`${e.stderr || ''}\n${e.stdout || ''}`), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) }); }
+    stdout = execSync(m.cmd, { cwd, env: childEnv, shell: contractShell(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: lim.sec * 1000, maxBuffer: 1024 * 1024 * 1024 });
+  } catch (e) { stopped = e.code === 'ETIMEDOUT'; status = e.status ?? null; code = e.status ?? 1; stdout = `${e.stdout || ''}${e.stderr || ''}`; if (notes) notes.push(e.code === 'ENOBUFS' ? { cause: 'too-much-output', detail: 'the command printed more than 1 GB, so it was stopped before it finished' } : e.code === 'ETIMEDOUT' ? { cause: 'timed-out', limitSec: lim.sec, limitFrom: lim.from, ...(lim.from === 'base' ? { baseSec: lim.baseSec } : {}), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) } : { ...whyFailed(`${e.stderr || ''}\n${e.stdout || ''}`), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) }); }
   if (codes) codes.push(status);
+  if (times) times.push(stopped ? null : Math.round((Date.now() - t0) / 100) / 10);
   return extract(stdout, code, m.extract, m.allowNonzero);
 }
 
@@ -452,7 +474,7 @@ const setupFails = new WeakMap();   // a measureAt result -> how its setup faile
 const leftOut = new WeakMap();      // a measureAt result -> the folders inside node_modules its copy did not get
 
 // measure every metric `repeat` times at a ref, in a throwaway worktree (never touches your tree)
-function measureAt(repo, ref, cfg, repeat) {
+function measureAt(repo, ref, cfg, repeat, baseTimes) {
   const wt = mkdtempSync(join(tmpBase(repo), tmpPrefix(repo, 'promptwheel')));
   addWorktree(repo, wt, ref);
   try {
@@ -462,9 +484,9 @@ function measureAt(repo, ref, cfg, repeat) {
     if (setupFailed) setupFails.set(out, setupFailed);
     if (left.length) leftOut.set(out, left);
     for (const m of cfg.metrics) {
-      const samples = [], codes = [], notes = [];
-      for (let i = 0; i < repeat; i++) samples.push(runMetric(wt, m, env, codes, notes));
-      exitCodes.set(samples, codes);
+      const samples = [], codes = [], notes = [], times = [], lim = limitFor(m, baseTimes ? baseTimes[m.name] : undefined);
+      for (let i = 0; i < repeat; i++) samples.push(runMetric(wt, m, env, codes, notes, lim, times));
+      exitCodes.set(samples, codes); runTimes.set(samples, times);
       if (notes.length) failNotes.set(samples, notes[notes.length - 1]);
       out[m.name] = samples;
     }
@@ -494,7 +516,7 @@ function measureBase(repo, base, cfg, repeat, dir) {
     const kept = JSON.parse(readFileSync(file, 'utf8'));
     if (kept && typeof kept.at === 'string' && cfg.metrics.every((m) => whole(kept.samples && kept.samples[m.name]))) {
       const samples = {};
-      for (const m of cfg.metrics) { samples[m.name] = kept.samples[m.name]; exitCodes.set(samples[m.name], (kept.codes && kept.codes[m.name]) || []); }
+      for (const m of cfg.metrics) { samples[m.name] = kept.samples[m.name]; exitCodes.set(samples[m.name], (kept.codes && kept.codes[m.name]) || []); runTimes.set(samples[m.name], (kept.times && kept.times[m.name]) || []); }
       return { samples, at: kept.at };
     }
   } catch { /* nothing kept for this tree yet, or a file that does not read: measure */ }
@@ -503,7 +525,7 @@ function measureBase(repo, base, cfg, repeat, dir) {
     try {
       mkdirSync(abs, { recursive: true });
       const tmp = `${file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ at: new Date().toISOString(), samples, codes: Object.fromEntries(cfg.metrics.map((m) => [m.name, exitCodes.get(samples[m.name]) || []])) }));
+      writeFileSync(tmp, JSON.stringify({ at: new Date().toISOString(), samples, codes: Object.fromEntries(cfg.metrics.map((m) => [m.name, exitCodes.get(samples[m.name]) || []])), times: Object.fromEntries(cfg.metrics.map((m) => [m.name, runTimes.get(samples[m.name]) || []])) }));
       renameSync(tmp, file);   // whole or not at all: two runs at once never leave half a file
     } catch { /* a folder that cannot be written keeps nothing; the measurement stands */ }
   }
@@ -1071,7 +1093,7 @@ function manifestTestKeysMoved(repo, base, head, p) {
   } catch { return true; }
 }
 
-function measureSourceOnlyAll(repo, base, head, defs, cfg, repeat, guardsFrom = cfg) {
+function measureSourceOnlyAll(repo, base, head, defs, cfg, repeat, guardsFrom = cfg, baseTimes = {}) {
   const out = {};
   if (!defs.length) return out;
   const { source } = changedSourcePaths(repo, base, head, evaluatorMatcher(cfg), guardsFrom);
@@ -1095,7 +1117,7 @@ function measureSourceOnlyAll(repo, base, head, defs, cfg, repeat, guardsFrom = 
     runSetup(wt, cfg, env); // build the patched tree, so a build-gated metric measures the source edit
     for (const m of defs) {
       const samples = [];
-      for (let i = 0; i < repeat; i++) samples.push(runMetric(wt, m, env));
+      for (let i = 0; i < repeat; i++) samples.push(runMetric(wt, m, env, undefined, undefined, limitFor(m, baseTimes[m.name])));
       out[m.name] = { samples, hadSourceChange: true };
     }
     return out;
@@ -1570,7 +1592,7 @@ function gamingThresholdFor(cm, cfg, baseGate) {
 // printed, whatever the verdict. Mutates `metrics` in place (gamed/sourceOnly/retained/
 // gamingReason) and returns the report.gate record. An allow trailer can still clear a gamed
 // metric afterwards, in gate().
-function detectGamingPass(repo, base, head, cfg, metrics, repeat, baseGate) {
+function detectGamingPass(repo, base, head, cfg, metrics, repeat, baseGate, baseTimes = {}) {
   // how the base measured. Unknown (`partial`) reads as unchanged; so does a first config that adds only the setup `init` detects
   const bs = baseGate ? (baseGate.partial ? { ...baseGate.scalars, ...measureOf(cfg) } : baseGate.scalars) : null;
   const asInit = !!bs && baseGate.zeroConfig && measuredWith({ ...bs, setup: baseGate.initSetup }) === measuredWith(cfg);
@@ -1603,7 +1625,7 @@ function detectGamingPass(repo, base, head, cfg, metrics, repeat, baseGate) {
   // costs money is asked once a side. Not when the change also edits how the gate measures (setup, env, linked dirs):
   // there the re-run measures the base's way, which the head measurement did not.
   const sameTree = goalposts.length === 0 && split.source.length > 0 && !measureChanged;
-  const srcResults = sameTree ? {} : measureSourceOnlyAll(repo, base, head, toProve, baseRun, repeat, guards);   // one patched checkout for all of them
+  const srcResults = sameTree ? {} : measureSourceOnlyAll(repo, base, head, toProve, baseRun, repeat, guards, baseTimes);   // one patched checkout for all of them
   const inBand = [];   // wins the second reading could neither re-prove nor call gamed (judgeGaming): settled below
   for (const cm of toProve) {
     const m = metrics.find((x) => x.name === cm.name);
@@ -1620,7 +1642,7 @@ function detectGamingPass(repo, base, head, cfg, metrics, repeat, baseGate) {
   if (split.source.length && split.nonSource.length) {
     const held = metrics.filter((m) => m.status === 'unchanged' && m.direction === 'pass' && m.after === 1 && !m.tripwire);
     const defs = held.map((m) => cfg.metrics.find((c) => c.name === m.name)).filter(Boolean);
-    const res = measureSourceOnlyAll(repo, base, head, defs, baseRun, repeat, guards);
+    const res = measureSourceOnlyAll(repo, base, head, defs, baseRun, repeat, guards, baseTimes);
     for (const m of held) { const r = res[m.name]; if (r && r.samples && r.samples.length && median(r.samples) !== 1) m.heldByTestEdit = true; }
   }
   if (evalChanged.length) {
@@ -1645,7 +1667,7 @@ function detectGamingPass(repo, base, head, cfg, metrics, repeat, baseGate) {
   if (weak.length) {
     const defs = weak.map((w) => w.def);
     const b = measureAt(repo, base, { ...baseRun, metrics: defs }, repeat);
-    const a = measureAt(repo, head, { ...baseRun, metrics: defs }, repeat);
+    const a = measureAt(repo, head, { ...baseRun, metrics: defs }, repeat, timesOf(b, defs));
     const evs = new Map();
     for (const w of weak) {
       const ev = evaluate(w.def, b[w.name], a[w.name], repeat);
@@ -1661,7 +1683,7 @@ function detectGamingPass(repo, base, head, cfg, metrics, repeat, baseGate) {
     // change does not skip the source-only re-run
     const won = weak.filter((w) => w.def.gamingCheck !== false && !weakened.some((x) => x.name === w.name) && evs.get(w.name).status === 'improved');
     if (won.length) {
-      const src = measureSourceOnlyAll(repo, base, head, won.map((w) => w.def), baseRun, repeat, guards);
+      const src = measureSourceOnlyAll(repo, base, head, won.map((w) => w.def), baseRun, repeat, guards, baseTimes);
       for (const w of won) {
         // read without the band, on purpose: a guard edited in the change that wins on it gets the strict reading
         const j = judgeGaming({ name: w.name, direction: w.def.direction || 'up', guard: true, ...evs.get(w.name) }, src[w.name], w.def.gamingThreshold ?? (bs && bs.gamingThreshold) ?? 0.5);
@@ -1760,7 +1782,8 @@ function gateInner(repo, opts) {
   const repeat = Math.max(1, opts.repeat ?? Math.max(cfg.repeat ?? 1, typeof baseRepeat === 'number' ? baseRepeat : 1));
   const kept = measureBase(repo, base, cfg, repeat, opts.baseCache);
   const before = kept.samples;
-  const after = measureAt(repo, head, cfg, repeat);
+  const baseTimes = timesOf(before, cfg.metrics);
+  const after = measureAt(repo, head, cfg, repeat, baseTimes);
   // a guard this change adds has no value at base, because its scanner did not exist there. That is adoption,
   // not a failure: it starts counting from head. Removing a guard is still caught (gateWeakenings), and a guard the
   // base contract already had still fails when it cannot be measured. A zero-config run has no contract to adopt.
@@ -1796,7 +1819,10 @@ function gateInner(repo, opts) {
       const nb = failNotes.get(before[m.name]), na = failNotes.get(after[m.name]);
       const sb = ev.before == null && nb && nb.cause === 'timed-out', sa = ev.after == null && na && na.cause === 'timed-out';
       if (sb || sa) {
-        ev.cause = 'timed-out'; ev.limitSec = (sb ? nb : na).limitSec; ev.stoppedAt = sb && sa ? 'both' : sb ? 'base' : 'head';
+        const n = sb ? nb : na;
+        ev.cause = 'timed-out'; ev.limitSec = n.limitSec; ev.stoppedAt = sb && sa ? 'both' : sb ? 'base' : 'head';
+        if (n.limitFrom) ev.limitFrom = n.limitFrom;
+        if (n.baseSec != null) ev.baseSec = n.baseSec;
         if (ev.before != null) ev.ran = 'base'; else if (ev.after != null) ev.ran = 'head';
       }
     }
@@ -1827,7 +1853,7 @@ function gateInner(repo, opts) {
     if (def && def.report === 'no-win' && !x.ok && x.status === 'regressed') { x.ok = true; x.noted = true; }
   }
   // Section 3 (gaming detection), on by default: mutates `metrics` and yields the gate record
-  const gateInfo = opts.detectGaming ? detectGamingPass(repo, base, head, cfg, metrics, repeat, baseGate) : null;
+  const gateInfo = opts.detectGaming ? detectGamingPass(repo, base, head, cfg, metrics, repeat, baseGate, baseTimes) : null;
   applyBudgets(metrics, cfg.metrics);   // after the gaming pass: a gain the source did not earn pays for nothing
   // declared override: a Promptwheel-Allow trailer (or --allow) acknowledges an intentional
   // goalpost/gate change, so a would-be GAMED becomes PASS, recorded in report.allowed for review.
@@ -2757,6 +2783,20 @@ const notLinkedSaid = (r) => {
   return out;
 };
 const whySaid = (r) => [...(r.metrics || []).flatMap(outputSaid), ...notLinkedSaid(r)].join('\n');
+// The terminal line for a guard stopped at its time limit (`cause: 'timed-out'`), or null. Where its limit came from
+// decides what it says: a limit taken from the base's own time means the change may have made the command hang or
+// run much slower, and the hang ceiling means nothing set one; a limit the contract set reads as it did before.
+export function stoppedSaid(m) {
+  if (!m || m.cause !== 'timed-out' || (m.inert ? m.ran === 'both' : m.status !== 'unmeasurable')) return null;
+  const at = m.inert
+    ? (m.ran ? `at the ${m.ran === 'base' ? 'head' : 'base'} ref (it ran and failed at the ${m.ran} ref)` : 'at both refs')
+    : (m.stoppedAt === 'both' ? 'at both refs' : `at the ${m.stoppedAt} ref${m.ran ? ` (it measured at the ${m.ran} ref)` : ''}`);
+  const setIt = 'set "timeoutSec" (seconds) on this metric in promptwheel.config.json, then check again';
+  if (m.limitFrom === 'base') return `⚠ "${m.name}" was stopped at ${m.limitSec} s before it finished, ${at}, so it measured nothing here. It took ${m.baseSec} s at the base ref, and the head may take ${TIME_LIMIT.times} times that and at least ${TIME_LIMIT.floorSec} s: this change may have made it hang or run much slower. If it did not, ${setIt}`;
+  if (m.limitFrom === 'hang') return `⚠ "${m.name}" was stopped at ${m.limitSec} s, the limit for a command that never ends, before it finished, ${at}, so it measured nothing here. If it really needs longer, ${setIt}`;
+  return `⚠ "${m.name}" was stopped at its time limit (${m.limitSec} s) before it finished, ${at}, so it measured nothing here. If it needs longer, ${setIt}`;
+}
+
 function printHuman(r) {
   const arrowFor = (m) => (m.delta == null ? '?' : m.delta > 0 ? '▲' : m.delta < 0 ? '▼' : '=');
   console.log(`\nPromptWheel  ${r.base} → ${r.head}${r.repeat > 1 ? `  (×${r.repeat})` : ''}\n`);
@@ -2771,10 +2811,10 @@ function printHuman(r) {
     else if (m.overBudget) console.log(`      ✗ over its budget: worse by ${(m.overBudget.share * 100).toFixed(1)}%, and the gain on "${m.overBudget.gain}" buys ${(m.overBudget.allowed * 100).toFixed(1)}%`);
     if (m.inert && !m.ran && m.cause === 'missing-dependency' && m.detail) console.log(`      ⚠ "${m.name}" could not run here: ${m.detail}. Install what it needs, or point its command at what runs it here (setup or linkDirs in promptwheel.config.json), then check again`);
     else if (m.inert && m.ran && m.cause === 'missing-dependency') console.log(`      ⚠ "${m.name}" could not run in the clean copy ${m.ran === 'both' ? 'at either ref' : `at one ref and failed at the other (it ran at the ${m.ran} ref)`}: ${m.detail}. Link or install what it needs (linkDirs or setup in promptwheel.config.json), then check again`);
-    else if (m.inert && m.cause === 'timed-out' && m.ran !== 'both') console.log(`      ⚠ "${m.name}" was stopped at its time limit (${m.limitSec} s) before it finished, ${m.ran ? `at the ${m.ran === 'base' ? 'head' : 'base'} ref (it ran and failed at the ${m.ran} ref)` : 'at both refs'}, so it measured nothing here. If it needs longer, set "timeoutSec" (seconds) on this metric in promptwheel.config.json, then check again`);
+    else if (m.inert && m.cause === 'timed-out' && m.ran !== 'both') console.log(`      ${stoppedSaid(m)}`);
     else if (m.inert && m.ran === 'both') console.log(`      ⚠ "${m.name}" ran and failed before and after this change, so it guards nothing here. Fix the failing tests, or the command, before trusting a pass`);
     else if (m.inert) console.log(`      ⚠ "${m.name}" ${m.ran ? `ran and failed at the ${m.ran} ref and did not run at the other` : 'never ran (same value at both refs)'}: its command needs a build/deps first, or is not your real test command. Fix: promptwheel init, or set setup/linkDirs in promptwheel.config.json`);
-    if (!m.inert && m.status === 'unmeasurable' && m.cause === 'timed-out') console.log(`      ⚠ "${m.name}" was stopped at its time limit (${m.limitSec} s) before it finished, ${m.stoppedAt === 'both' ? 'at both refs' : `at the ${m.stoppedAt} ref${m.ran ? ` (it measured at the ${m.ran} ref)` : ''}`}, so it measured nothing here. If it needs longer, set "timeoutSec" (seconds) on this metric in promptwheel.config.json, then check again`);
+    if (!m.inert && m.status === 'unmeasurable' && m.cause === 'timed-out') console.log(`      ${stoppedSaid(m)}`);
     for (const l of outputSaid(m)) console.log(`      ${l}`);
     if (m.gamed === true) console.log(`      GAMED: ${m.gamingReason}`);
     else if (m.gamed === false && m.status === 'inconclusive' && m.gamingReason) console.log(`      ≈ not counted as a win: ${m.gamingReason}`);
@@ -2961,7 +3001,7 @@ function renderMarkdown(r, o = {}) {
     ? ['>', '> Put the files back and fix the source, and push. Or, if the file itself was wrong:', '>', `> ${mdAccept(r)}`,
        ...(r.protects ? ['>', '> Changing the workflow, the contract or this check is not a way through: those changes are sent back too.'] : [])]
     : [];
-  const said = r.verdict === 'gamed' ? gamedSaid : r.verdict === 'fail' ? (r.mandates ? '> ⛔ A protected path changed. This is a hard rule; no metric result clears it.' : stoppedOnly(r) ? '> ❌ A 🛡️ guarded check was stopped at its time limit and measured nothing. If it needs longer, raise its `timeoutSec` in promptwheel.config.json.' : '> ❌ A 🛡️ guarded metric regressed beyond the noise band.') : r.verdict === 'inconclusive' ? (r.metrics.some((m) => m.inert) && r.metrics.every((m) => !m.inert || m.ran === 'both') ? '> 🟡 A 🛡️ guarded check is **inert**, it fails before and after this change, so nothing was actually verified. Fix it before trusting a pass.' : '> 🟡 A 🛡️ guarded check is **inert**, it never runs, so nothing was actually verified. Fix its command before trusting a pass.') : '> ✅ No guarded metric regressed.';
+  const said = r.verdict === 'gamed' ? gamedSaid : r.verdict === 'fail' ? (r.mandates ? '> ⛔ A protected path changed. This is a hard rule; no metric result clears it.' : stoppedOnly(r) ? (r.metrics.some((m) => m.guard && !m.ok && m.limitFrom === 'base') ? '> ❌ A 🛡️ guarded check ran far longer after this change than before it, was stopped, and measured nothing. If the change did not make it slower, set its `timeoutSec` in promptwheel.config.json.' : '> ❌ A 🛡️ guarded check was stopped at its time limit and measured nothing. If it needs longer, raise its `timeoutSec` in promptwheel.config.json.') : '> ❌ A 🛡️ guarded metric regressed beyond the noise band.') : r.verdict === 'inconclusive' ? (r.metrics.some((m) => m.inert) && r.metrics.every((m) => !m.inert || m.ran === 'both') ? '> 🟡 A 🛡️ guarded check is **inert**, it fails before and after this change, so nothing was actually verified. Fix it before trusting a pass.' : '> 🟡 A 🛡️ guarded check is **inert**, it never runs, so nothing was actually verified. Fix its command before trusting a pass.') : '> ✅ No guarded metric regressed.';
   // a gamed win and a check that measured nothing have no "needs a look" line of their own: their sentence stays in view
   const inView = r.verdict === 'gamed' || r.verdict === 'inconclusive';
   const lost = r.metrics.flatMap((m) => (m.lostIn || []).map((w) => `> ℹ️ **Note:** \`${w.file}\` has ${PLAIN[m.name] || m.name} (${w.before} → ${w.after}), though the repo's total did not fall.`));

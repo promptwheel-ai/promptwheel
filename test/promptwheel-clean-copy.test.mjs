@@ -33,6 +33,7 @@ import {
   takenOutRepo, goneNote, BIG, twoAddedThenOut, rewrittenRepo, planOf28, repo28, run28,
   SUITE28, FAILS28, SLOW, COUNT, count28,
 } from './promptwheel-helpers.mjs';
+import { TIME_LIMIT, stoppedSaid } from '../bin/promptwheel.mjs';
 
 // ---------------------------------------------------------------- 0.8.28: a guard that fails in the clean copy says why
 // site-review's note of 2026-12-11 (32c6ce68): one repo's check read "ran and failed before and after this change" on
@@ -205,3 +206,56 @@ test('a counting guard whose command fails by itself keeps its words: no time li
   assert.notEqual(r.m.cause, 'timed-out'); assert.doesNotMatch(r.out, /time limit/);
   assert.match(r.out, /VERDICT: FAIL, a guarded metric regressed \(beyond noise\)/);
 });
+
+// A guard with no timeoutSec, 2026-12-22: the limit was 300 s at both refs, and promptwheel's own suite outgrew it. Now
+// the base ref is stopped only at a ceiling for a command that never ends, and the head ref may take three times what
+// the base took (at least a floor). These run in process with the numbers made small, so none waits minutes.
+const timed = (fn) => { const was = { ...TIME_LIMIT }; Object.assign(TIME_LIMIT, { floorSec: 1, hangSec: 30 }); try { return fn(); } finally { Object.assign(TIME_LIMIT, was); } };
+const unset = () => { const m = { ...COUNT }; delete m.timeoutSec; return m; };
+const checkCount = (baseSh, headSh, opts = {}) => {
+  const { d, put } = repo28({ linkNodeModules: false, metrics: [unset()] });
+  put('count.sh', baseSh); commitAll(d, 'base'); put('count.sh', headSh); commitAll(d, 'head');
+  try {
+    const report = check({ repo: d, base: 'HEAD~1', head: 'HEAD', ...opts });
+    return { report, m: report.metrics.find((x) => x.name === 'tests_passing') };
+  } finally { rmSync(d, { recursive: true, force: true }); }
+};
+
+test('no timeoutSec: a suite that grew is measured, under three times its time at the base and past the floor', () => timed(() => {
+  // a fixed 1 s limit would stop the head here; three times the base's half second does not
+  const { m } = checkCount('sleep 0.5; echo 5\n', 'sleep 1.2; echo 6\n');
+  assert.equal(m.after, 6, JSON.stringify(m)); assert.equal(m.status, 'improved'); assert.equal(m.cause, undefined);
+}));
+
+test('no timeoutSec: a head that runs far longer than the base is stopped, and the line and the comment say the change may have done it', () => timed(() => {
+  const { report, m } = checkCount('sleep 0.2; echo 5\n', 'sleep 3; echo 6\n');
+  assert.equal(report.verdict, 'fail'); assert.equal(m.status, 'unmeasurable');
+  assert.equal(m.cause, 'timed-out'); assert.equal(m.stoppedAt, 'head'); assert.equal(m.ran, 'base'); assert.equal(m.limitFrom, 'base');
+  assert.ok(m.baseSec > 0 && m.baseSec < 2, String(m.baseSec)); assert.equal(m.limitSec, Math.max(1, Math.ceil(3 * m.baseSec)));
+  assert.match(stoppedSaid(m), /^⚠ "tests_passing" was stopped at \d+ s before it finished, at the head ref \(it measured at the base ref\), so it measured nothing here\. It took [\d.]+ s at the base ref, and the head may take 3 times that and at least 1 s: this change may have made it hang or run much slower\. If it did not, set "timeoutSec" \(seconds\) on this metric in promptwheel\.config\.json, then check again$/);
+  assert.match(renderMarkdown(report), /A 🛡️ guarded check ran far longer after this change than before it, was stopped, and measured nothing\. If the change did not make it slower, set its `timeoutSec` in promptwheel\.config\.json\./);
+  assert.doesNotMatch(renderMarkdown(report), /regressed beyond the noise band/);
+}));
+
+test('no timeoutSec: a base that never ends is stopped at the ceiling, and the head is given the same', () => timed(() => {
+  TIME_LIMIT.hangSec = 1;
+  const { m } = checkCount('sleep 3; echo 5\n', 'echo 6\n');
+  assert.equal(m.status, 'unmeasurable'); assert.equal(m.stoppedAt, 'base'); assert.equal(m.ran, 'head'); assert.equal(m.after, 6);
+  assert.equal(m.limitFrom, 'hang'); assert.equal(m.limitSec, 1); assert.equal(m.baseSec, undefined);
+  assert.match(stoppedSaid(m), /^⚠ "tests_passing" was stopped at 1 s, the limit for a command that never ends, before it finished, at the base ref \(it measured at the head ref\), so it measured nothing here\. If it really needs longer, set "timeoutSec"/);
+}));
+
+test('no timeoutSec: the base cache keeps the base\'s time, so a head checked against a kept base gets the same limit', () => timed(() => {
+  const cache = mkdtempSync(join(tmpdir(), 'pw-cache-'));
+  try {
+    const { d, put } = repo28({ linkNodeModules: false, metrics: [unset()] });
+    put('count.sh', 'sleep 0.2; echo 5\n'); commitAll(d, 'base'); put('count.sh', 'sleep 3; echo 6\n'); commitAll(d, 'head');
+    const first = check({ repo: d, base: 'HEAD~1', head: 'HEAD', baseCache: cache }).metrics[0];
+    const kept = JSON.parse(readFileSync(join(cache, readdirSync(cache)[0]), 'utf8'));
+    assert.equal(kept.times.tests_passing.length, 1); assert.ok(kept.times.tests_passing[0] > 0, JSON.stringify(kept.times));
+    const second = check({ repo: d, base: 'HEAD~1', head: 'HEAD', baseCache: cache }).metrics[0];
+    rmSync(d, { recursive: true, force: true });
+    for (const m of [first, second]) { assert.equal(m.limitFrom, 'base'); assert.equal(m.stoppedAt, 'head'); }
+    assert.equal(second.baseSec, kept.times.tests_passing[0]);
+  } finally { rmSync(cache, { recursive: true, force: true }); }
+}));

@@ -50,7 +50,7 @@ export interface MetricConfig {
   noise?: number;
   /** Read a value even when `cmd` exits nonzero (never needed for `extract: 'exit'`). */
   allowNonzero?: boolean;
-  /** Per-command timeout, default 300. */
+  /** How long the command may run at each ref, in seconds. Unset: at the base ref up to `TIME_LIMIT.hangSec`, a ceiling for a command that never ends, and at the head ref `TIME_LIMIT.times` what it took at the base, at least `TIME_LIMIT.floorSec`. Set, it is the limit at both refs. */
   timeoutSec?: number;
   /** `false` skips the source-only re-proof for this metric (tripwires whose gain legitimately lives in test files). Set on a metric that had the re-proof on, it applies from the next change, not the one that sets it. */
   gamingCheck?: boolean;
@@ -163,7 +163,15 @@ export interface MetricResult extends Evaluation {
   /** With `inert`: where the command ran and failed (`both` refs, or only `base` or `head`). Absent when it ran at neither: exit 126 or 127, a timeout, or the placeholder command `init` writes. */
   ran?: 'both' | 'base' | 'head';
   /** With `inert`: a hint read from the command's output. `missing-dependency` when it names a module, package or command the clean copy does not have, else `failing`. Never part of a verdict. */
-  cause?: 'missing-dependency' | 'failing' | 'too-much-output';
+  cause?: 'missing-dependency' | 'failing' | 'too-much-output' | 'timed-out';
+  /** With `cause: 'timed-out'`: the limit, in seconds, the command was stopped at. */
+  limitSec?: number;
+  /** With `cause: 'timed-out'`: where that limit came from. `set`: the metric's `timeoutSec`. `base`: its own time at the base ref (`baseSec`), so the change may have made it hang or run much slower. `hang`: nothing to go by, so the ceiling for a command that never ends. */
+  limitFrom?: 'set' | 'base' | 'hang';
+  /** With `limitFrom: 'base'`: the base ref's slowest run, in seconds. */
+  baseSec?: number;
+  /** With `cause: 'timed-out'` on a guard that is `unmeasurable`: the ref or refs where it was stopped. */
+  stoppedAt?: 'both' | 'base' | 'head';
   /** With `cause: 'missing-dependency'`: the line that names what is missing, at most 200 characters. */
   detail?: string;
   /** Beside a guard that measured nothing or that fell (0.8.28 on): the last lines its command printed when it failed, at most 20, each at most 300 characters, colour codes taken out. The head's when it failed there, else the base's. Printed in the terminal and in the step's log, never in the comment or the summary. */
@@ -437,6 +445,10 @@ export declare function evaluate(
  * folded away (`fold: false` leaves it open, as the job summary has it). `commentOnly` with `wouldFail` gives the
  * comment-only wording; `note` is added as it is.
  */
+/** The default time limits of a metric with no `timeoutSec` (see `MetricConfig.timeoutSec`). Exported so a caller, a test, can change them for its own process. */
+export declare const TIME_LIMIT: { hangSec: number; times: number; floorSec: number };
+/** The terminal line for a guard stopped at its time limit (`cause: 'timed-out'`), or `null` for any other metric. */
+export declare function stoppedSaid(m: Partial<MetricResult>): string | null;
 export declare function renderMarkdown(report: Report, options?: { fold?: boolean; commentOnly?: boolean; wouldFail?: boolean; note?: string }): string;
 
 /** What `commentPlan` decided: nothing, a new comment, or an edit of the check's own earlier comment (`id`). */
