@@ -1,6 +1,6 @@
 // Type declarations for bin/promptwheel.mjs. Hand-written: there is no build step and no
 // TypeScript dependency in this package. Every runtime export of the engine is declared here
-// (test/promptwheel.test.mjs checks the list stays complete). The report shape is the
+// (test/promptwheel-packs.test.mjs checks the list stays complete). The report shape is the
 // Verified-Outcome Contract's Section 2 verdict object; see INTEGRATE.md for the integration
 // surface and CONTRACT.md for the protocol.
 
