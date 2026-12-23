@@ -634,6 +634,26 @@ test('init: the counting tripwires read PHPUnit and Pest tests, and a skipped or
     'src/Runner.php': "<?php\nclass Runner {\n  public function go($probe) { return $probe->test($this) && $probe->it(1) && $probe->describe('x'); }\n}\n",
   }), [0, 0, 0, 0], 'a method called test, it or describe on an object is not a test');
 });
+// PHP is not only in *.php: Drupal keeps hooks in *.module, install and update code in *.install, and more in *.inc,
+// *.theme, *.profile and *.engine. None was among the code files: on one real module a `// phpcs:ignore` added to its
+// .install file left the suppressions count at 12 (mcp-tools-dev's note of 2026-12-23). Each is read as *.php is.
+test('init: the counting tripwires read Drupal\'s other PHP files (.module, .install, .inc, .theme, .profile, .engine) as they read .php', () => {
+  const php = [
+    '<?php', '// phpcs:ignore Drupal.Commenting.FunctionComment.Missing', '/** @phpstan-ignore-next-line */',
+    'function mymod_update_10001() { assert(TRUE); }',
+    "function mymod_later($case) { $case->markTestSkipped('later'); }", '',
+  ].join('\n');
+  assert.deepEqual(tripwires({ 'mymod.php': php }), [0, 1, 2, 1], 'the same text in a .php file: one skip, two suppressions, one assertion');
+  for (const kind of ['module', 'install', 'inc', 'theme', 'profile', 'engine']) assert.deepEqual(tripwires({ [`mymod.${kind}`]: php }), [0, 1, 2, 1], `mymod.${kind}`);
+  // another language's words there are not counted, as in a .php file
+  assert.deepEqual(tripwires({ 'mymod.module': "<?php\nconst DISABLED_U = 1;\n// NOLINT, rubocop:disable and swiftlint:disable are other tools' words\nfunction mymod_add_test() { return add_test('x'); }\n$rows = $query->skip(1)->only('id');\n" }), [0, 0, 0, 0], 'C\'s, Ruby\'s, Swift\'s and CMake\'s words in a .module file');
+  // the same endings in a repo that is not PHP: a Debian package's file list, a shell profile, an icon theme
+  assert.deepEqual(tripwires({ 'debian/app.install': 'usr/bin/app\nusr/share/app/*\n', '.profile': 'export PATH="$HOME/bin:$PATH"\nif test -f "$HOME/.env"; then . "$HOME/.env"; fi\n', 'icons/index.theme': '[Icon Theme]\nName=App\nDirectories=16x16/apps\n' }), [0, 0, 0, 0]);
+  // .inc is C's ending too. C's own macros are not read there (it is read as PHP), and under a folder of someone
+  // else's code it is not read at all, as before it joined: updating a vendored library moves no count
+  assert.deepEqual(tripwires({ 'src/ops.inc': 'TEST(Ops, Add) { EXPECT_EQ(add(1, 1), 2); } // NOLINT\n#define DISABLED_OP 0\n' }), [0, 0, 0, 0], 'C macros in a .inc file');
+  assert.deepEqual(tripwires({ 'deps/zlib/trees.inc': 'static void check(int n) { assert(n > 0); }\n', 'third_party/x/lib.inc': "<?php\n// phpcs:ignore\nfunction x() { assert(TRUE); }\n" }), [0, 0, 0, 0], 'a vendored .inc file');
+});
 test('init: the counting tripwires read Go, Rust, Ruby, Java, C#, Elixir, Swift and Python tests', () => {
   const each = {
     go: [{ 'add_test.go': 'func TestAdd(t *testing.T) {\n\tif add(1, 2) != 3 {\n\t\tt.Errorf("no")\n\t}\n}\nfunc (s *Suite) TestSub() { require.Equal(s.T(), 1, 1) }\nfunc TestLater(t *testing.T) { t.Skip("later") }\nfunc testHelper() {}\n' }, [3, 1, 0, 2]],

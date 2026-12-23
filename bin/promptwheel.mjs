@@ -2416,7 +2416,12 @@ const LINT_CMD = 'npx eslint . -f unix 2>/dev/null | grep -c " error " || true';
 // back for "fewer tests" (the words "it (" in a sentence of a Markdown file), a removed dependency for "fewer assertions"
 // (the word assert in yarn.lock), zod's .describe( and a regex's .test( were counted as tests, and a Go, Rust or Ruby
 // repo had no test the counts could see. A contract signed before this keeps the commands it was signed with.
-const CODE_EXTS = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'vue', 'svelte', 'py', 'go', 'rs', 'rb', 'java', 'kt', 'cs', 'swift', 'ex', 'exs', 'php', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx', 'cmake'];
+// PHP is not only in *.php. Drupal keeps hooks in *.module, install and update code in *.install, and more in *.inc,
+// *.theme, *.profile and *.engine: on one real module a `// phpcs:ignore` added to its .install file left the
+// suppressions count where it was (mcp-tools-dev's note of 2026-12-23). They are read as *.php is, PHP's own patterns
+// with them. Drupal 7's *.test is left out: elsewhere that ending is tests in other languages (SQLite's, MySQL's, LLVM's).
+const PHP_FAMILY = ['php', 'module', 'install', 'inc', 'theme', 'profile', 'engine'];
+const CODE_EXTS = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'vue', 'svelte', 'py', 'go', 'rs', 'rb', 'java', 'kt', 'cs', 'swift', 'ex', 'exs', ...PHP_FAMILY, 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx', 'cmake'];
 const CODE_FILES = CODE_EXTS.map((e) => `--include="*.${e}"`).join(' ') + ' --include="CMakeLists.txt"';
 const SKIP_DIRS = '--exclude-dir=node_modules --exclude-dir=.promptwheel --exclude-dir=.git --exclude-dir=dist --exclude-dir=build --exclude-dir=coverage --exclude-dir=.next --exclude-dir=out --exclude-dir=lib-cov --exclude-dir=__pycache__ --exclude-dir=.pytest_cache --exclude-dir=target --exclude-dir=.venv --exclude-dir=venv --exclude=promptwheel.config.json';
 // grep prints each match alone (-o); `drop` takes out the matches that are not what the count means
@@ -2477,7 +2482,7 @@ const SKIPS_SCOPED = scoped([
   [String.raw`PROPERTIES[^)#]*[[:space:]]DISABLED +(TRUE|ON|1)\b`, ['cmake']],   // set_tests_properties(x PROPERTIES DISABLED TRUE), not a comment that says DISABLED ON
 ]);
 const SILENCED_SCOPED = scoped([
-  [String.raw`phpcs:(ignore|disable)|@phpstan-ignore|@psalm-suppress`, ['php']],
+  [String.raw`phpcs:(ignore|disable)|@phpstan-ignore|@psalm-suppress`, PHP_FAMILY],
   [String.raw`@(file:)?Suppress(Warnings)?\(`, ['java', 'kt']],
   [String.raw`#pragma warning disable|\[SuppressMessage`, ['cs']],
   [String.raw`rubocop:disable`, ['rb']],
@@ -2491,7 +2496,9 @@ const ASSERTS_SCOPED = scoped([
 // C and C++ under a folder of someone else's code are not read at all: a repo in another language often carries a C
 // library (a Node addon's deps/, a vendored parser), and updating it read as tests and assertions removed. Only C and
 // C++ files, which joined the counts in 0.8.22: what the counts read in other languages' vendored folders is as it was.
-const VENDORED_C = String.raw`(^|/)(vendor|vendored|third_party|third-party|thirdparty|deps|external|extern)/.*\.(c|h|cc|cpp|cxx|hpp|hh|hxx):`;
+// *.inc is C's ending too (OpenSSL and LLVM keep code in it), and it was not read before it joined as PHP's: under
+// those folders it is still not read.
+const VENDORED_C = String.raw`(^|/)(vendor|vendored|third_party|third-party|thirdparty|deps|external|extern)/.*\.(c|h|cc|cpp|cxx|hpp|hh|hxx|inc):`;
 const TESTS_RE = `${TESTS_RE_BASE}|${TESTS_SCOPED.re}`, TESTS_DROP = `${TESTS_DROP_BASE}|${TESTS_SCOPED.drop}|${VENDORED_C}`;
 const SKIPS_RE = `${SKIPS_RE_BASE}|${SKIPS_SCOPED.re}`, SILENCED_RE = `${SILENCED_RE_BASE}|${SILENCED_SCOPED.re}`, ASSERTS_RE = `${ASSERTS_RE_BASE}|${ASSERTS_SCOPED.re}`;
 const PRESETS = {
