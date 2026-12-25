@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.4 (2026-12-25)
+
+- **The counts read Drupal's other PHP files:** `.module`, `.install`, `.inc`, `.theme`, `.profile` and `.engine`, as
+  they read `.php`. A contract signed before keeps its own commands (#36).
+
 ## 0.9.3 (2026-12-23): a test suite that grows needs no timeoutSec
 
 - **A metric with no `timeoutSec` takes its time limit from its own time at the base ref (#34).** Each measured
