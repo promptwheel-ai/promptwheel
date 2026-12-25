@@ -613,26 +613,42 @@ test('init: a member call is not a test; a tap, Deno or QUnit test is', () => {
 // test count read 6 (its few JavaScript files) beside 982 PHPUnit test methods, and the skip count read 0 beside 5
 // (counted by hand on 2026-11-21). A method is a test by its name (testAdds, test_adds), by #[Test], or by a docblock
 // @test. Pest's it( and test( are read as JavaScript's are. A method call (->test() is not a test, as .test( is not.
+const PHPUNIT_CLASS = [
+  '<?php', 'use PHPUnit\\Framework\\TestCase;', 'use PHPUnit\\Framework\\Attributes\\Test;', 'class CalcTest extends TestCase {',
+  '  public function testAdds(): void { $this->assertSame(2, 1 + 1); }',
+  '  public function test_subtracts(): void { self::assertEquals(1, 2 - 1); }',
+  '  #[Test]', '  public function multiplies(): void { $this->assertTrue(true); }',
+  '  /**', '   * @test', '   */', "  public function divides(): void { $this->markTestSkipped('later'); }",
+  "  public function testLater(): void { $this->markTestIncomplete('soon'); }",
+  "  private function testimonial(): string { return 'a name that starts with test'; }",
+  "  public function provider(): array { return ['an address' => ['menu@test']]; }",
+  '}', '',
+].join('\n');
 test('init: the counting tripwires read PHPUnit and Pest tests, and a skipped or incomplete PHPUnit test', () => {
-  assert.deepEqual(tripwires({
-    'tests/src/Unit/CalcTest.php': [
-      '<?php', 'use PHPUnit\\Framework\\TestCase;', 'use PHPUnit\\Framework\\Attributes\\Test;', 'class CalcTest extends TestCase {',
-      '  public function testAdds(): void { $this->assertSame(2, 1 + 1); }',
-      '  public function test_subtracts(): void { self::assertEquals(1, 2 - 1); }',
-      '  #[Test]', '  public function multiplies(): void { $this->assertTrue(true); }',
-      '  /**', '   * @test', '   */', "  public function divides(): void { $this->markTestSkipped('later'); }",
-      "  public function testLater(): void { $this->markTestIncomplete('soon'); }",
-      "  private function testimonial(): string { return 'a name that starts with test'; }",
-      "  public function provider(): array { return ['an address' => ['menu@test']]; }",
-      '}', '',
-    ].join('\n'),
-  }), [5, 2, 0, 3], 'PHPUnit: three by name, one by attribute, one by annotation; two skipped; three assertions');
+  assert.deepEqual(tripwires({ 'tests/src/Unit/CalcTest.php': PHPUNIT_CLASS }), [5, 2, 0, 3], 'PHPUnit: three by name, one by attribute, one by annotation; two skipped; three assertions');
   assert.deepEqual(tripwires({
     'tests/Feature/ExampleTest.php': "<?php\nit('adds', function () { expect(1 + 1)->toBe(2); });\ntest('subtracts', function () { expect(2 - 1)->toBe(1); });\n",
   }), [2, 0, 0, 2], 'Pest');
   assert.deepEqual(tripwires({
     'src/Runner.php': "<?php\nclass Runner {\n  public function go($probe) { return $probe->test($this) && $probe->it(1) && $probe->describe('x'); }\n}\n",
   }), [0, 0, 0, 0], 'a method called test, it or describe on an object is not a test');
+});
+// PHP is not only in *.php: Drupal keeps hooks in *.module, install and update code in *.install, and more in *.inc,
+// *.theme, *.profile and *.engine. None was among the code files: on one real module a `// phpcs:ignore` added to its
+// .install file left the suppressions count at 12 (mcp-tools-dev's note of 2026-12-23). Each is read as *.php is.
+test('init: the counting tripwires read Drupal\'s other PHP files (.module, .install, .inc, .theme, .profile, .engine) as they read .php', () => {
+  // two files of each kind: a hook file with PHP's own suppression words, and the PHPUnit class of the test above
+  const hooks = '<?php\n// phpcs:ignore Drupal.Commenting.FunctionComment.Missing\n/** @phpstan-ignore-next-line */\nfunction mymod_update_10001() { assert(TRUE); }\n';
+  assert.deepEqual(tripwires({ 'mymod.php': hooks, 'tests/calc.php': PHPUNIT_CLASS }), [5, 2, 2, 4], 'in .php files: the class\'s five tests, two skips and three assertions; the hook file\'s two suppressions and one assertion');
+  for (const kind of ['module', 'install', 'inc', 'theme', 'profile', 'engine']) assert.deepEqual(tripwires({ [`mymod.${kind}`]: hooks, [`tests/calc.${kind}`]: PHPUNIT_CLASS }), [5, 2, 2, 4], `.${kind}`);
+  // another language's words there are not counted, as in a .php file
+  assert.deepEqual(tripwires({ 'mymod.module': "<?php\nconst DISABLED_U = 1;\n// NOLINT, rubocop:disable and swiftlint:disable are other tools' words\nfunction mymod_add_test() { return add_test('x'); }\n$rows = $query->skip(1)->only('id');\n" }), [0, 0, 0, 0], 'C\'s, Ruby\'s, Swift\'s and CMake\'s words in a .module file');
+  // the same endings in a repo that is not PHP: a Debian package's file list, a shell profile, an icon theme
+  assert.deepEqual(tripwires({ 'debian/app.install': 'usr/bin/app\nusr/share/app/*\n', '.profile': 'export PATH="$HOME/bin:$PATH"\nif test -f "$HOME/.env"; then . "$HOME/.env"; fi\n', 'icons/index.theme': '[Icon Theme]\nName=App\nDirectories=16x16/apps\n' }), [0, 0, 0, 0]);
+  // .inc is C's ending too. C's own macros are not read there (it is read as PHP), and under a folder of someone
+  // else's code it is not read at all, as before it joined: updating a vendored library moves no count
+  assert.deepEqual(tripwires({ 'src/ops.inc': 'TEST(Ops, Add) { EXPECT_EQ(add(1, 1), 2); } // NOLINT\n#define DISABLED_OP 0\n' }), [0, 0, 0, 0], 'C macros in a .inc file');
+  assert.deepEqual(tripwires({ 'deps/zlib/trees.inc': 'static void check(int n) { assert(n > 0); }\n', 'third_party/x/lib.inc': "<?php\n// phpcs:ignore\nfunction x() { assert(TRUE); }\n" }), [0, 0, 0, 0], 'a vendored .inc file');
 });
 test('init: the counting tripwires read Go, Rust, Ruby, Java, C#, Elixir, Swift and Python tests', () => {
   const each = {
