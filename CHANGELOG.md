@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.9.3 (2026-12-23): a test suite that grows needs no timeoutSec
+
+- **A metric with no `timeoutSec` takes its time limit from its own time at the base ref (#34).** Each measured
+  command had 300 seconds at both refs where its metric gave none, a number someone has to keep raising as a suite
+  grows: promptwheel's own suite outgrew it on 2026-12-22. Now the base ref is stopped only at 30 minutes, a ceiling
+  for a command that never ends, and the head ref may take three times what the same command took at the base, and at
+  least 300 seconds, so nothing measured today is stopped sooner. A base stopped at the ceiling gives the head the
+  ceiling. A `timeoutSec` in the contract is still the limit at both refs. A stopped guard's report says where its
+  limit came from (`limitFrom`: `set`, `base` or `hang`, with `baseSec`): a limit from the base says the change may
+  have made the command hang or run much slower, and the pull request comment says the check ran far longer after the
+  change than before it. A base cache with no valid times (one written before this release, or with times missing or
+  out of range) is measured again, so a warm cache can't give the head the 30-minute ceiling.
+- **A counting guard stopped at its time limit says so (#32).** A guard that counts, such as passing tests, read
+  nothing when its command ran past the limit at both refs, and the check said "a guarded metric regressed (beyond
+  noise)" and "loosen that guard": the wrong cause and the wrong fix. 0.9.1's hint covered a pass/fail guard only. Now
+  a counting guard carries the same note (`cause`, `limitSec`, `stoppedAt`) and prints the hint naming the ref and
+  `timeoutSec`, and where every failing guard was stopped the verdict reads "a guard was stopped at its time limit and
+  measured nothing", with no "loosen that guard". The pull request comment says the same. The verdict and exit code
+  are unchanged: nothing was measured, so it still fails.
+- **The first screen names Sawbuck (#31).** `promptwheel --help` and the README open with "You want Sawbuck", the
+  tool built on this engine, and the one command that shows the check work with nothing set up:
+  `npx -y sawbuck@latest demo`. The engine's own lines follow unchanged.
+
+<!-- covers: #33 (the engine's tests split into seven files that run side by side; what ships changed only in a comment of bin/promptwheel.d.ts) -->
+
 ## 0.9.2 (2026-12-17): a contract can't be loosened by the change it judges
 
 - **A change that takes a contract rule out or loosens it needs a person's reason.** A contract written before
