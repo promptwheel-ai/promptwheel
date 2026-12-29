@@ -193,6 +193,19 @@ test('--base-cache: the folder must sit outside the repository, and a base that 
 // ---- a count that holds for the repo can still fall in one file (proof-bench/outside-repos, gates/RESULT.md: four of
 // fifteen home-made gates read per file; the released 0.8.14 passed a test emptied of its assertions when another
 // file gained as many). A note on the metric, `lostIn`; never a verdict.
+test('a Python docstring edit leaves only a real test loss in the per-file report', () => {
+  const d = perFileRepo({
+    'worker.py': 'def close():\n    """Never type into it (the old rule)."""\n',
+    'test_old.py': 'def test_first(): pass\ndef test_second(): pass\n',
+  });
+  writeFileSync(join(d, 'worker.py'), 'def close():\n    """Leave the pane alone."""\n');
+  writeFileSync(join(d, 'test_old.py'), 'def test_first(): pass\n');
+  writeFileSync(join(d, 'test_new.py'), 'def test_third(): pass\ndef test_fourth(): pass\n');
+  commitAll(d, 'edit docs and replace one test with two others');
+  const r = gateRun(d);
+  assert.equal(r.rep.verdict, 'pass');
+  assert.deepEqual(lostIn(r, 'test_count'), [{ file: 'test_old.py', before: 2, after: 1 }]);
+});
 test('a test file emptied of its assertions while another file gains as many: the total holds, and the file is named', () => {
   const d = perFileRepo({ 'test/pay.test.js': SPEC('pay adds up', PAY) });
   writeFileSync(join(d, 'test/pay.test.js'), SPEC('pay adds up', ['total(3, 4);']));

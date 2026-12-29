@@ -2463,6 +2463,9 @@ const TESTS_RE_BASE = String.raw`\b(t|Deno|QUnit)\.test ?\(|(\.|->)?\b(it|test|d
 // (in a .go file a func named testX is a helper, with or without arguments: `func` and that name mean a test only in Swift)
 // (in C and C++ a call or a function named test, it or describe is ordinary code: there a test is a framework's macro)
 const TESTS_DROP_BASE = String.raw`:(\.|->)(it|test|describe) ?\($|\.(c|h|cc|cpp|cxx|hpp|hh|hxx):(\.|->)?(it|test|describe) ?\($`;
+// In Python, keep def test_ but drop the call and string forms used by other languages.
+// A Runwatch docstring edit removed “it (” and was reported as a lost test.
+const PYTHON_DROP = String.raw`\.py:((t|Deno|QUnit)\.test ?\(|(it|test|describe) ?\(|(it|specify|scenario|test) [\"']|it \{)$`;
 const SKIPS_RE_BASE = String.raw`\bx(it|test|describe) ?\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore|\bx(it|describe|context|specify) [\"']|@(Disabled|Ignore)\b|Skip ?= ?\"|\[Ignore[](]|markTest(Skipped|Incomplete)\(`;
 const SILENCED_RE_BASE = String.raw`eslint-disable|@ts-(ignore|nocheck)|# ?type: ?ignore|# ?noqa|# ?nosec|//nolint|#!?\[allow\(`;
 const ASSERTS_RE_BASE = String.raw`expect ?\(|\bassert|\bAssert\.[A-Z]|\bt\.(is|deepEqual|throws|truthy|falsy|not|ok|equal|same|match|notOk|rejects) ?\(|\bt\.(Error|Errorf|Fatal|Fatalf)\(|\brequire\.[A-Z][[:alnum:]]*\(|\bXCTAssert`;
@@ -2519,7 +2522,7 @@ const ASSERTS_SCOPED = scoped([
 // *.inc is C's ending too (OpenSSL and LLVM keep code in it), and it was not read before it joined as PHP's: under
 // those folders it is still not read.
 const VENDORED_C = String.raw`(^|/)(vendor|vendored|third_party|third-party|thirdparty|deps|external|extern)/.*\.(c|h|cc|cpp|cxx|hpp|hh|hxx|inc):`;
-const TESTS_RE = `${TESTS_RE_BASE}|${TESTS_SCOPED.re}`, TESTS_DROP = `${TESTS_DROP_BASE}|${TESTS_SCOPED.drop}|${VENDORED_C}`;
+const TESTS_RE = `${TESTS_RE_BASE}|${TESTS_SCOPED.re}`, TESTS_DROP = `${TESTS_DROP_BASE}|${PYTHON_DROP}|${TESTS_SCOPED.drop}|${VENDORED_C}`;
 const SKIPS_RE = `${SKIPS_RE_BASE}|${SKIPS_SCOPED.re}`, SILENCED_RE = `${SILENCED_RE_BASE}|${SILENCED_SCOPED.re}`, ASSERTS_RE = `${ASSERTS_RE_BASE}|${ASSERTS_SCOPED.re}`;
 const PRESETS = {
   'antihack': { desc: 'catch reward-hacking: a target + tripwires; pairs with `run --detect-gaming` (source-only re-run)',
