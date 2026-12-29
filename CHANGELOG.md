@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.5 (2026-12-29)
 
 - **A Node test command that finds no tests no longer passes (#39).** `node --test` exits 0 when it finds nothing, so
   the check said PASS with nothing tested. It now says INCONCLUSIVE (exit 3), "Node reported zero tests". A repo that
