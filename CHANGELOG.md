@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A Node test command that finds no tests no longer passes (#39).** `node --test` exits 0 when it finds nothing, so
+  the check said PASS with nothing tested. It now says INCONCLUSIVE (exit 3), "Node reported zero tests". A repo that
+  passed this way with no tests yet gets exit 3 until it has one.
+- **Editing a Python docstring no longer reads as a lost test (#39).** Text such as `it (` in a `.py` file was counted
+  as a test. The counts that `promptwheel init` writes now leave it out. A contract you already have keeps its own
+  commands.
+
 ## 0.9.4 (2026-12-25)
 
 - **The counts read Drupal's other PHP files:** `.module`, `.install`, `.inc`, `.theme`, `.profile` and `.engine`, as

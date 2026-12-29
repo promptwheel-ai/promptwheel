@@ -601,6 +601,17 @@ test('init: the counting tripwires read code, not prose, lock files or data', ()
     'data/notes.json': '{"note":"expect (this): it (works)"}\n',
   }), [0, 0, 0, 0]);
 });
+test('init counts Python test definitions without counting prose and calls from other languages', () => {
+  assert.deepEqual(tripwires({
+    'station/runwatch.py': 'def close():\n    """Never type into it (the owner’s rule). Mark it "done" and test (again)."""\n    describe(job)\n    t.test(job)\n',
+    'test/example.py': 'async def test_start(): pass\nclass Example:\n    def test_close(self): pass\n',
+  }), [2, 0, 0, 0]);
+  assert.equal(tripwires({
+    'test/cart.js': 'it ("cart", fn); describe("cart", fn); t.test("cart", fn);\n',
+    'spec/cart.rb': 'it "adds" do\nend\n',
+    'test/cart.exs': 'test "adds" do\nend\n',
+  })[0], 5);
+});
 test('init: a member call is not a test; a tap, Deno or QUnit test is', () => {
   assert.deepEqual(tripwires({
     'src/schema.js': "export const s = z.string().describe('a name');\nexport const ok = (v) => /^a/.test(v);\npage.it(1); suite.describe('x');\n",
