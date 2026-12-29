@@ -298,8 +298,8 @@ const runTimes = new WeakMap();   // a metric's samples -> how long each run too
 const slowestOf = (samples) => { const ts = samples && runTimes.get(samples); return ts && ts.length && ts.every(Number.isFinite) ? Math.max(...ts) : undefined; };
 const timesOf = (measured, metrics) => Object.fromEntries(metrics.map((m) => [m.name, slowestOf(measured[m.name])]));
 
-// Node exits 0 even when it found zero tests. Recognize only its complete, short summary
-// (optionally under npm test). A line in a larger suite's log cannot speak for that suite.
+// Node and cargo exit 0 even when they found zero tests. Recognize only their complete output, Node's short summary
+// (optionally under npm test) or cargo's blocks. A line in a larger suite's log cannot speak for that suite.
 const emptySuites = new WeakSet();   // samples with a successful run reporting zero tests
 function emptyNodeSuite(stdout) {
   if (stdout.length > 4096) return false;
@@ -314,6 +314,16 @@ function emptyNodeSuite(stdout) {
   return lines.length === 8 &&
     ['tests', 'suites', 'pass', 'fail', 'cancelled', 'skipped', 'todo'].every((key, i) => lines[i] === mark + key + ' 0') &&
     lines[7].startsWith(mark) && /^duration_ms \d+(?:\.\d+)?$/.test(lines[7].slice(mark.length));
+}
+// `cargo test` prints one block on stdout for each test program and one for the doc tests, so a crate whose tests all
+// sit in one program has empty blocks beside the full one: every block has to say zero, with no other line between
+// them. An ignored test is counted as 1 there, so it is not zero. A filter that matches nothing is: no test ran.
+function emptyCargoSuite(stdout) {
+  if (!/^\s*running 0 tests\r?\n/.test(stdout)) return false;
+  const lines = stdout.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).filter((l) => l.trim());
+  return lines.length % 2 === 0 && lines.every((l, i) => (i % 2
+    ? /^test result: ok\. 0 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out(?:; finished in [\d.]+s)?$/.test(l)
+    : l === 'running 0 tests'));
 }
 function runMetric(cwd, m, env, codes, notes, lim = limitFor(m), times, samples) {
   let stdout = '', code = 0, status = 0, stopped = false;
@@ -332,7 +342,7 @@ function runMetric(cwd, m, env, codes, notes, lim = limitFor(m), times, samples)
     // a suite that passes.
     stdout = execSync(m.cmd, { cwd, env: childEnv, shell: contractShell(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: lim.sec * 1000, maxBuffer: 1024 * 1024 * 1024 });
   } catch (e) { stopped = e.code === 'ETIMEDOUT'; status = e.status ?? null; code = e.status ?? 1; stdout = `${e.stdout || ''}${e.stderr || ''}`; if (notes) notes.push(e.code === 'ENOBUFS' ? { cause: 'too-much-output', detail: 'the command printed more than 1 GB, so it was stopped before it finished' } : e.code === 'ETIMEDOUT' ? { cause: 'timed-out', limitSec: lim.sec, limitFrom: lim.from, ...(lim.from === 'base' ? { baseSec: lim.baseSec } : {}), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) } : { ...whyFailed(`${e.stderr || ''}\n${e.stdout || ''}`), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) }); }
-  if (samples && status === 0 && m.guard && m.extract === 'exit' && m.direction === 'pass' && emptyNodeSuite(stdout)) emptySuites.add(samples);
+  if (samples && status === 0 && m.guard && m.extract === 'exit' && m.direction === 'pass' && (emptyNodeSuite(stdout) || emptyCargoSuite(stdout))) emptySuites.add(samples);
   if (codes) codes.push(status);
   if (times) times.push(stopped ? null : Math.round((Date.now() - t0) / 100) / 10);
   return extract(stdout, code, m.extract, m.allowNonzero);
@@ -2843,7 +2853,7 @@ function printHuman(r) {
     console.log(`  ${arrowFor(m)} ${m.name.padEnd(18)} ${String(m.before).padStart(8)} → ${String(m.after).padStart(8)}  (${d}, ${m.status}) [${tag}, ${m.confidence}]`);
     if (m.paid) console.log(`      ✓ paid for by "${m.paid.gain}": worse by ${(m.paid.share * 100).toFixed(1)}%, and that gain buys up to ${(m.paid.allowed * 100).toFixed(1)}%`);
     else if (m.overBudget) console.log(`      ✗ over its budget: worse by ${(m.overBudget.share * 100).toFixed(1)}%, and the gain on "${m.overBudget.gain}" buys ${(m.overBudget.allowed * 100).toFixed(1)}%`);
-    if (m.emptyTests) console.log('      ⚠ Node reported zero tests for this change. Check the test command and which files it finds.');
+    if (m.emptyTests) console.log('      ⚠ The test command reported zero tests for this change. Check the command and which tests it finds.');
     if (m.inert && !m.ran && m.cause === 'missing-dependency' && m.detail) console.log(`      ⚠ "${m.name}" could not run here: ${m.detail}. Install what it needs, or point its command at what runs it here (setup or linkDirs in promptwheel.config.json), then check again`);
     else if (m.inert && m.ran && m.cause === 'missing-dependency') console.log(`      ⚠ "${m.name}" could not run in the clean copy ${m.ran === 'both' ? 'at either ref' : `at one ref and failed at the other (it ran at the ${m.ran} ref)`}: ${m.detail}. Link or install what it needs (linkDirs or setup in promptwheel.config.json), then check again`);
     else if (m.inert && m.cause === 'timed-out' && m.ran !== 'both') console.log(`      ${stoppedSaid(m)}`);
@@ -2867,7 +2877,7 @@ function printHuman(r) {
   if (r.testCommand) console.log(`  ⚠ this change alters which test command is found here (\`${r.testCommand.judgedBy}\` before it, ${r.testCommand.changeFinds ? `\`${r.testCommand.changeFinds}\`` : 'none'} after). With no contract it is judged by the one found before it; the next change is judged by the new one. To name your own: promptwheel init`);
   if (r.gate && r.gate.changed) console.log(`  ⚠ gate definition changed in this change (fingerprint ${r.gate.fingerprint.base} -> ${r.gate.fingerprint.head}): a metric, guard, evaluatorPath, mandate, or the setup, env or linked dirs they are measured with was added, removed or edited; review promptwheel.config.json as part of the diff`);
   const failReason = r.mandates ? ', a mandate was violated (a protected path changed)' : stoppedOnly(r) ? ', a guard was stopped at its time limit and measured nothing' : ', a guarded metric regressed (beyond noise)';
-  console.log(`\n  VERDICT: ${r.verdict.toUpperCase()}${r.verdict === 'fail' ? failReason : r.verdict === 'gamed' ? ', a metric "improved" by editing the tests, config or grader, not the source' : r.verdict === 'inconclusive' && r.metrics.some((m) => m.emptyTests) ? ', Node reported zero tests' : r.verdict === 'inconclusive' ? ', a guard is inert (measured nothing); a pass cannot be certified' : ''}`);
+  console.log(`\n  VERDICT: ${r.verdict.toUpperCase()}${r.verdict === 'fail' ? failReason : r.verdict === 'gamed' ? ', a metric "improved" by editing the tests, config or grader, not the source' : r.verdict === 'inconclusive' && r.metrics.some((m) => m.emptyTests) ? ', the test command reported zero tests' : r.verdict === 'inconclusive' ? ', a guard is inert (measured nothing); a pass cannot be certified' : ''}`);
   const how = allowFlag(r), each = allowNames(r) ? ' (more than one thing: a reason lets through only what it names)' : '';
   const left = r.allowed ? (r.allowable || []).filter((l) => !r.allowed.cleared.includes(l)) : [];
   if (r.verdict === 'fail' && r.mandates) {
@@ -3037,7 +3047,7 @@ function renderMarkdown(r, o = {}) {
        ...(r.protects ? ['>', '> Changing the workflow, the contract or this check is not a way through: those changes are sent back too.'] : [])]
     : [];
   const said = r.verdict === 'inconclusive' && r.metrics.some((m) => m.emptyTests)
-    ? '> Node reported **zero tests** for this change. Check the test command and which files it finds.'
+    ? '> The test command reported **zero tests** for this change. Check the command and which tests it finds.'
     : r.verdict === 'gamed' ? gamedSaid : r.verdict === 'fail' ? (r.mandates ? '> ⛔ A protected path changed. This is a hard rule; no metric result clears it.' : stoppedOnly(r) ? (r.metrics.some((m) => m.guard && !m.ok && m.limitFrom === 'base') ? '> ❌ A 🛡️ guarded check ran far longer after this change than before it, was stopped, and measured nothing. If the change did not make it slower, set its `timeoutSec` in promptwheel.config.json.' : '> ❌ A 🛡️ guarded check was stopped at its time limit and measured nothing. If it needs longer, raise its `timeoutSec` in promptwheel.config.json.') : '> ❌ A 🛡️ guarded metric regressed beyond the noise band.') : r.verdict === 'inconclusive' ? (r.metrics.some((m) => m.inert) && r.metrics.every((m) => !m.inert || m.ran === 'both') ? '> 🟡 A 🛡️ guarded check is **inert**, it fails before and after this change, so nothing was actually verified. Fix it before trusting a pass.' : '> 🟡 A 🛡️ guarded check is **inert**, it never runs, so nothing was actually verified. Fix its command before trusting a pass.') : '> ✅ No guarded metric regressed.';
   // a gamed win and a check that measured nothing have no "needs a look" line of their own: their sentence stays in view
   const inView = r.verdict === 'gamed' || r.verdict === 'inconclusive';

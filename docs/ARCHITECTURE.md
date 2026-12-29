@@ -15,7 +15,7 @@ config (promptwheel.config.json)
         │
    evaluate → { delta, status, confidence, ok }
         │
-   verdict = guard failed ? "fail" : gamed ? "gamed" : inert guard ? "inconclusive" : "pass"   →   print (human | --json | --markdown)   →   exit (0|1|2|3)
+   verdict = guard failed ? "fail" : gamed ? "gamed" : inert guard or zero tests ? "inconclusive" : "pass"   →   print (human | --json | --markdown)   →   exit (0|1|2|3)
 ```
 
 The working tree is **never** touched - every read happens in a temp worktree that is removed afterward.
@@ -100,7 +100,7 @@ So `--repeat` is how you trade time for trust: it earns a real confidence label 
 ```jsonc
 {
   "base": "a1b2c3d", "head": "e4f5g6h", "repeat": 5, "mode": "refs",
-  "verdict": "pass",             // pass | fail | gamed | inconclusive  (gamed detection is on by default, --no-detect-gaming turns it off; inconclusive = an inert guard measured nothing - exit 3)
+  "verdict": "pass",             // pass | fail | gamed | inconclusive  (gamed detection is on by default, --no-detect-gaming turns it off; inconclusive = nothing was verified: a guard is inert, its test command reported zero tests, or a win could not be re-proved - exit 3)
   "metrics": [
     { "name": "lint_errors", "direction": "down", "guard": true,
       "before": 12, "after": 7, "delta": -5,
@@ -112,7 +112,7 @@ So `--repeat` is how you trade time for trust: it earns a real confidence label 
 }
 ```
 
-Exit code: `0` = pass · `1` = fail (a guarded metric had a trusted regression, or a mandate was violated) · `2` = **`GAMED`** (a win that didn't survive the source-only re-run, or a weakened gate) · `3` = **inconclusive** (an inert guard measured nothing) · `64` = a usage or config error (`EX_USAGE`: a malformed config, a missing `extends` target, an unknown command, preset or flag, a flag with a missing or unusable value such as `--repeat abc`). 64 is deliberately outside the verdict range so a broken config can never be read as a verdict. A run writes nothing to the repo.
+Exit code: `0` = pass · `1` = fail (a guarded metric had a trusted regression, or a mandate was violated) · `2` = **`GAMED`** (a win that didn't survive the source-only re-run, or a weakened gate) · `3` = **inconclusive** (nothing was verified: a guard is inert, its test command reported zero tests, or a win's source-only re-run could not be applied) · `64` = a usage or config error (`EX_USAGE`: a malformed config, a missing `extends` target, an unknown command, preset or flag, a flag with a missing or unusable value such as `--repeat abc`). 64 is deliberately outside the verdict range so a broken config can never be read as a verdict. A run writes nothing to the repo.
 
 ## Testing
 

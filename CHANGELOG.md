@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`cargo test` that finds no tests no longer passes.** Like `node --test` in 0.9.5, it exits 0 when nothing was
+  tested, so the check said PASS. It now says INCONCLUSIVE (exit 3), "the test command reported zero tests". The same
+  goes for a filter that matches no test. A Rust repo that passed this way gets exit 3 until it has a test.
+
 ## 0.9.5 (2026-12-29)
 
 - **A Node test command that finds no tests no longer passes (#39).** `node --test` exits 0 when it finds nothing, so

@@ -224,6 +224,40 @@ test('zero tests: recognize the complete Node TAP and spec summaries, not arbitr
     assert.equal(deriveVerdict([empty], null, true), 'fail');
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
+test('zero tests: cargo test where every block says zero proves nothing; one that ran or ignored a test is not empty', () => {
+  // what cargo 1.100 prints on stdout: a block for each test program, then one for the doc tests (stderr has the rest)
+  const block = (n, passed, ignored, filtered, line = '') => `\nrunning ${n} test${n === 1 ? '' : 's'}\n${line}\ntest result: ok. ${passed} passed; 0 failed; ${ignored} ignored; 0 measured; ${filtered} filtered out; finished in 0.00s\n\n`;
+  const none = block(0, 0, 0, 0);
+  const d = repoWith({ 'a.js': 'exports.a = 1;\n' });
+  try {
+    writeFileSync(join(d, 'a.js'), 'exports.a = 2;\n');
+    const measure = (printed, guard = true) => check({ repo: d, working: true, config: { env: { PRINTED: printed }, metrics: [{ name: 'unit', cmd: 'printf %s "$PRINTED"', extract: 'exit', direction: 'pass', guard }] } });
+    for (const [what, printed] of [
+      ['no tests, no doc tests', none + none],
+      ['a filter that matches no test', block(0, 0, 0, 7)],
+      ['before Rust printed the time', none.replace('; finished in 0.00s', '')],
+      ['Windows line ends', (none + none).replace(/\n/g, '\r\n')],
+    ]) {
+      const r = measure(printed);
+      assert.equal(r.verdict, 'inconclusive', what);
+      assert.equal(r.metrics[0].emptyTests, true, what);
+      assert.match(renderMarkdown(r), /The test command reported \*\*zero tests\*\*/, what);
+      assert.equal(measure(printed, false).verdict, 'pass', what + ', not a guard');
+    }
+    for (const [what, printed] of [
+      ['one test, no doc tests', block(1, 1, 0, 0, 'test t ... ok\n') + none],
+      ['only a doc test', none + block(1, 1, 0, 0, 'test src/lib.rs - b (line 2) ... ok\n')],
+      ['only an ignored test', block(1, 0, 1, 0, 'test t ... ignored\n') + none],
+      ['another program\'s output first', 'other tests passed\n' + none],
+      ['another program\'s output between', none + 'other tests passed\n' + none],
+      ['a block cut short', none + '\nrunning 0 tests\n'],
+    ]) {
+      const r = measure(printed);
+      assert.equal(r.verdict, 'pass', what);
+      assert.equal(r.metrics[0].emptyTests, undefined, what);
+    }
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
 test('a counting guard stopped at its time limit at both refs says so, names timeoutSec, and does not say it regressed', () => {
   const r = count28('sleep 2; echo 5\n', 'sleep 2; echo 6\n');
   assert.equal(r.code, 1, 'nothing was measured, so it still fails: ' + r.out);
