@@ -258,6 +258,45 @@ test('zero tests: cargo test where every block says zero proves nothing; one tha
     }
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
+test('zero tests: go test where every package says it has none proves nothing; a plain ok is not empty', () => {
+  // what Go 1.27 prints on stdout, one line for each package
+  const noFiles = '?   \tex.com/a\t[no test files]\n', noRun = 'ok  \tex.com/b\t0.001s [no tests to run]\n', ok = 'ok  \tex.com/c\t0.001s\n';
+  const warned = 'testing: warning: no tests to run\nPASS\n';
+  const d = repoWith({ 'a.js': 'exports.a = 1;\n' });
+  try {
+    writeFileSync(join(d, 'a.js'), 'exports.a = 2;\n');
+    const measure = (printed, guard = true) => check({ repo: d, working: true, config: { env: { PRINTED: printed }, metrics: [{ name: 'unit', cmd: 'printf %s "$PRINTED"', extract: 'exit', direction: 'pass', guard }] } });
+    for (const [what, printed] of [
+      ['no test files in any package', noFiles + noFiles],
+      ['a filter that matches no test, beside a package with no test files', noRun + noFiles],
+      ['read from Go\'s cache', noRun.replace('0.001s', '(cached)')],
+      ['-v', warned + noRun + noFiles],
+      ['no package named', warned + ok],
+      ['no package named, -cover', warned + 'coverage: 0.0% of statements\n' + ok],
+      ['-cover', '\tex.com/a\t\tcoverage: 0.0% of statements\nok  \tex.com/b\t0.001s\tcoverage: 0.0% of statements [no tests to run]\n'],
+      ['Windows line ends', (warned + ok).replace(/\n/g, '\r\n')],
+    ]) {
+      const r = measure(printed);
+      assert.equal(r.verdict, 'inconclusive', what);
+      assert.equal(r.metrics[0].emptyTests, true, what);
+      assert.equal(measure(printed, false).verdict, 'pass', what + ', not a guard');
+    }
+    for (const [what, printed] of [
+      ['one package has a test', ok + noFiles],
+      ['the package with a test comes last', noFiles + noRun + ok],
+      ['a test under -v', '=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS\n' + ok + noFiles],
+      ['an empty package under -v, then one with its own TestMain', warned + noRun + ok],
+      ['no package named, a test ran', 'PASS\n' + ok],
+      ['another program\'s output first', 'other tests passed\n' + noFiles],
+      ['another program\'s output after', noFiles + 'other tests passed\n'],
+      ['PASS on its own', 'PASS\n'],
+    ]) {
+      const r = measure(printed);
+      assert.equal(r.verdict, 'pass', what);
+      assert.equal(r.metrics[0].emptyTests, undefined, what);
+    }
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
 test('a counting guard stopped at its time limit at both refs says so, names timeoutSec, and does not say it regressed', () => {
   const r = count28('sleep 2; echo 5\n', 'sleep 2; echo 6\n');
   assert.equal(r.code, 1, 'nothing was measured, so it still fails: ' + r.out);

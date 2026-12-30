@@ -5,6 +5,8 @@
 - **`cargo test` that finds no tests no longer passes.** Like `node --test` in 0.9.5, it exits 0 when nothing was
   tested, so the check said PASS. It now says INCONCLUSIVE (exit 3), "the test command reported zero tests". The same
   goes for a filter that matches no test. A Rust repo that passed this way gets exit 3 until it has a test.
+- **`go test` that finds no tests no longer passes.** The same for Go: when every package says "no test files" or "no
+  tests to run", the check says INCONCLUSIVE. A Go repo that passed this way gets exit 3 until it has a test.
 
 ## 0.9.5 (2026-12-29)
 
