@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.6 (2026-12-30)
 
 - **`cargo test` that finds no tests no longer passes.** Like `node --test` in 0.9.5, it exits 0 when nothing was
   tested, so the check said PASS. It now says INCONCLUSIVE (exit 3), "the test command reported zero tests". The same
