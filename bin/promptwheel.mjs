@@ -298,8 +298,9 @@ const runTimes = new WeakMap();   // a metric's samples -> how long each run too
 const slowestOf = (samples) => { const ts = samples && runTimes.get(samples); return ts && ts.length && ts.every(Number.isFinite) ? Math.max(...ts) : undefined; };
 const timesOf = (measured, metrics) => Object.fromEntries(metrics.map((m) => [m.name, slowestOf(measured[m.name])]));
 
-// Node and cargo exit 0 even when they found zero tests. Recognize only their complete output, Node's short summary
-// (optionally under npm test) or cargo's blocks. A line in a larger suite's log cannot speak for that suite.
+// Node, cargo and Go exit 0 even when they found zero tests. Recognize only their complete output, Node's short summary
+// (optionally under npm test), cargo's blocks or Go's package lines. A line in a larger suite's log cannot speak for
+// that suite.
 const emptySuites = new WeakSet();   // samples with a successful run reporting zero tests
 function emptyNodeSuite(stdout) {
   if (stdout.length > 4096) return false;
@@ -325,6 +326,17 @@ function emptyCargoSuite(stdout) {
     ? /^test result: ok\. 0 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out(?:; finished in [\d.]+s)?$/.test(l)
     : l === 'running 0 tests'));
 }
+// `go test` prints one line for each package, and an empty one says so there: no test files, or no tests to run. Every
+// line has to be one of those. A skipped test, an example or a TestMain that does its own checks prints a plain ok, so
+// it is not zero. With no package named (or with -v) a warning and PASS come first, and that ok can be plain too.
+function emptyGoSuite(stdout) {
+  if (!/^(?:\?   \t|ok  \t|\t\S+\t\tcoverage: |testing: warning: no tests to run\r?\n)/.test(stdout)) return false;
+  return stdout.trimEnd()
+    .replace(/^testing: warning: no tests to run\r?\nPASS\r?\n(?:coverage: .*\r?\n)?(ok  \t.*?)(?: \[no tests to run\])?\r?$/gm, '$1 [no tests to run]')
+    .split(/\r?\n/).every((l) => /^\?   \t\S+\t\[no test files\]$/.test(l) ||
+      /^\t\S+\t\tcoverage: (?:0\.0% of statements|\[no statements\])$/.test(l) ||   // no test files, under -cover
+      /^ok  \t\S+\t(?:\(cached\)|[\d.]+s)(?:\tcoverage: .+)? \[no tests to run\]$/.test(l));
+}
 function runMetric(cwd, m, env, codes, notes, lim = limitFor(m), times, samples) {
   let stdout = '', code = 0, status = 0, stopped = false;
   const t0 = Date.now();
@@ -342,7 +354,7 @@ function runMetric(cwd, m, env, codes, notes, lim = limitFor(m), times, samples)
     // a suite that passes.
     stdout = execSync(m.cmd, { cwd, env: childEnv, shell: contractShell(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: lim.sec * 1000, maxBuffer: 1024 * 1024 * 1024 });
   } catch (e) { stopped = e.code === 'ETIMEDOUT'; status = e.status ?? null; code = e.status ?? 1; stdout = `${e.stdout || ''}${e.stderr || ''}`; if (notes) notes.push(e.code === 'ENOBUFS' ? { cause: 'too-much-output', detail: 'the command printed more than 1 GB, so it was stopped before it finished' } : e.code === 'ETIMEDOUT' ? { cause: 'timed-out', limitSec: lim.sec, limitFrom: lim.from, ...(lim.from === 'base' ? { baseSec: lim.baseSec } : {}), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) } : { ...whyFailed(`${e.stderr || ''}\n${e.stdout || ''}`), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) }); }
-  if (samples && status === 0 && m.guard && m.extract === 'exit' && m.direction === 'pass' && (emptyNodeSuite(stdout) || emptyCargoSuite(stdout))) emptySuites.add(samples);
+  if (samples && status === 0 && m.guard && m.extract === 'exit' && m.direction === 'pass' && (emptyNodeSuite(stdout) || emptyCargoSuite(stdout) || emptyGoSuite(stdout))) emptySuites.add(samples);
   if (codes) codes.push(status);
   if (times) times.push(stopped ? null : Math.round((Date.now() - t0) / 100) / 10);
   return extract(stdout, code, m.extract, m.allowNonzero);
