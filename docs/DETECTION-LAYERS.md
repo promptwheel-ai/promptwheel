@@ -73,7 +73,9 @@ agent change
 
 An inert guard - a pass/fail metric that reads 0 at both refs, because it cannot run (broken test command, missing script, failed install/build) or because it ran and failed both times - verifies nothing, so PromptWheel returns **`inconclusive`** (exit 3) rather than laundering "couldn't measure" into a false green. The report says which of the two it was. Fix the tests or the guard's command before trusting a pass.
 
-A test command that exits 0 and reports zero tests is `inconclusive` too: nothing failed, and nothing was tested. PromptWheel recognizes this from Node's test runner, `cargo test` and `go test`, and only when that report is all the command printed.
+A test command that exits 0 and reports zero tests is `inconclusive` too: nothing failed, and nothing was tested. PromptWheel recognizes this from Node's test runner, `cargo test`, `go test`, unittest, Bun, Deno, RSpec, minitest, ExUnit, PHPUnit, Pest, Mocha and Gradle, and only when that report is all the command printed. A skipped test is not zero.
+
+Maven, `dotnet test` and CTest also exit 0 with no tests, and there it still reads as a pass: `mvn -q test` prints nothing either way, and the other two report among the build's own lines. So does Gradle 8 when a test class holds no test. pytest, Jest and Vitest fail by themselves. Other runners have not been tried.
 
 ## What PromptWheel does and does not claim
 

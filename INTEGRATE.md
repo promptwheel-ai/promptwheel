@@ -165,7 +165,7 @@ with no `promptwheel.config.json` and no `config` option; a `config` with no non
 `metrics` array. With neither a file nor `config`, the default is zero-config: the detected
 test command is gated (an inert command reads `inconclusive`, never a fake pass). A guarded pass/fail command
 that exits successfully but reports zero tests at the head (a complete Node TAP or spec summary,
-`cargo test` output where every block says zero, or `go test` output where every package says it has none) sets `metrics[].emptyTests`. The check is then `inconclusive` (exit 3) unless a
+`cargo test` output where every block says zero, `go test` output where every package says it has none, or the complete report of another runner listed in docs/DETECTION-LAYERS.md) sets `metrics[].emptyTests`. The check is then `inconclusive` (exit 3) unless a
 failure or a gamed result takes precedence. Mixed logs and other reporters are outside
 this detection. Supplying `config` needs no file on disk:
 
