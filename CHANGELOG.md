@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.9.7 (2026-12-31)
 
-- **Ten more test runners that find no tests no longer pass (#44).** unittest (before Python 3.12), Bun, Deno, RSpec, minitest,
-  ExUnit, PHPUnit, Pest, Mocha and Gradle exit 0 when nothing was tested, so the check said PASS. It now says INCONCLUSIVE
-  (exit 3), as for Node, cargo and Go. A repo that passed this way gets exit 3 until it has a test. Maven, `dotnet test`
-  and CTest do the same, and still pass: what they print does not tell.
+- **Ten more test runners that find no tests no longer pass (#44).** unittest (before Python 3.12), Bun, Deno, RSpec,
+  minitest, ExUnit, PHPUnit, Pest, Mocha and Gradle exit 0 when nothing was tested, so the check said PASS. It now says
+  INCONCLUSIVE (exit 3), as for Node, cargo and Go. A repo that passed this way gets exit 3 until it has a test. Maven,
+  `dotnet test` and CTest do the same, and still pass: what they print does not tell.
 
 ## 0.9.6 (2026-12-30)
 
