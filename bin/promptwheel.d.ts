@@ -160,7 +160,7 @@ export interface MetricResult extends Evaluation {
   name: string;
   direction: Direction;
   guard: boolean;
-  /** At least one successful run of a guarded pass/fail command at the head reported zero tests: a complete Node summary, `cargo test` output where every block says zero, or `go test` output where every package says it has none. */
+  /** At least one successful run of a guarded pass/fail command at the head reported zero tests: a complete Node summary, `cargo test` output where every block says zero, `go test` output where every package says it has none, or the complete report of another runner listed in docs/DETECTION-LAYERS.md. */
   emptyTests?: true;
   /** With `inert`: where the command ran and failed (`both` refs, or only `base` or `head`). Absent when it ran at neither: exit 126 or 127, a timeout, or the placeholder command `init` writes. */
   ran?: 'both' | 'base' | 'head';

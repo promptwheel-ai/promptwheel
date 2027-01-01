@@ -337,8 +337,30 @@ function emptyGoSuite(stdout) {
       /^\t\S+\t\tcoverage: (?:0\.0% of statements|\[no statements\])$/.test(l) ||   // no test files, under -cover
       /^ok  \t\S+\t(?:\(cached\)|[\d.]+s)(?:\tcoverage: .+)? \[no tests to run\]$/.test(l));
 }
+// The other runners `init` writes a command for that exit 0 with no tests and say so: all of stdout, then all of stderr
+// (nothing, where not given), each read without colours, blank lines and indents. Recorded from the real tools on
+// 2026-12-31. A skipped test is not zero. Not here, since what they print cannot tell: Maven (silent under -q), dotnet
+// and CTest (among the build's own lines), Gradle 8 with a test class that holds no test.
+const EMPTY_RUNS = [
+  [/^$/, /^-+\nRan 0 tests in [\d.]+s\nOK$/],   // unittest; from Python 3.12 it exits 5
+  [/^bun test v\S+ \(\w+\)$/, /^(?:.+:\n)*0 pass\n0 fail\nRan 0 tests across \d+ files?\. \[.+\]$/],
+  [/^(?:running 0 tests from .+\n)*ok \| 0 passed \| 0 failed(?: \| \d+ filtered out)? \(.+\)$/, /^(?:Check .+(?:\n|$))*$/],   // Deno
+  [/^(?:No examples found\.|Run options: .+\nAll examples were filtered out)\n(?:Randomized with seed \d+\n)?Finished in .+\n0 examples, 0 failures(?:\nRandomized with seed \d+)?$/],   // RSpec
+  [/^Run options: .+\n# Running:\nFinished in .+\n0 runs, 0 assertions, 0 failures, 0 errors, 0 skips$/],   // minitest
+  [/^(?:(?:Compiling \d+ files? \(\.ex\)|Generated \S+ app)\n)*(?:There are no tests to run|(?:Running ExUnit with seed: .+\n)?Finished in .+\n(?:0 tests, )?0 failures(?:\nRandomized with seed \d+)?)$/],   // ExUnit
+  [/^PHPUnit \S+ by Sebastian Bergmann and contributors\.\n(?:(?:Runtime|Configuration|Random Seed): .+\n)*No tests executed!$/],
+  [/^INFO  No tests found\.$/],   // Pest
+  [/^(?:> (?:\S+ )?test\n> mocha(?: [^&|;\n]+)?\n)?0 passing \(.+\)$/],
+  // Gradle: at least one test task, each with no source, and no other task that could have run a test
+  [/^(?:Starting a Gradle Daemon.*\n)?(?:> Task \S*:(?:(?:compile|process)\w+|\w*[cC]lasses|jar)(?: [A-Z-]+)?\n)*> Task \S*:(?!compile|process)\w*[tT]est NO-SOURCE\n(?:> Task \S*:(?:(?:compile|process)\w+|\w*[cC]lasses|jar)(?: [A-Z-]+)?\n|> Task \S*:(?!compile|process)\w*[tT]est NO-SOURCE\n)*(?:(?:\[Incubating\] Problems report|Deprecated Gradle features|You can use '--warning-mode|For more on this, please).*\n)*BUILD SUCCESSFUL in .+\n\d+ actionable tasks?: .+(?:\nConsider enabling configuration cache.*)?$/],
+];
+function emptyOtherSuite(stdout, stderr) {
+  if (stdout.length + stderr.length > 65536) return false;
+  const [out, err] = [stdout, stderr].map((s) => s.replace(/\x1b\[[0-9;]*m/g, '').split('\n').map((l) => l.trim()).filter(Boolean).join('\n'));
+  return EMPTY_RUNS.some(([o, e = /^$/]) => o.test(out) && e.test(err));
+}
 function runMetric(cwd, m, env, codes, notes, lim = limitFor(m), times, samples) {
-  let stdout = '', code = 0, status = 0, stopped = false;
+  let stdout = '', stderr = '', code = 0, status = 0, stopped = false;
   const t0 = Date.now();
   // Never leak the harness's own node:test context into the measured gate: a metric like
   // `node --test` would see NODE_TEST_CONTEXT, act as a child reporter, and report a bogus
@@ -352,9 +374,12 @@ function runMetric(cwd, m, env, codes, notes, lim = limitFor(m), times, samples)
     // maxBuffer: the default is 1 MB, and a suite that prints more than that was killed and read as failing. A real
     // repo found it (tap prints every assertion when its output is a pipe): the check said "your tests fail" about
     // a suite that passes.
-    stdout = execSync(m.cmd, { cwd, env: childEnv, shell: contractShell(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: lim.sec * 1000, maxBuffer: 1024 * 1024 * 1024 });
+    // spawnSync, where execSync throws away what a command that exits 0 said on stderr: unittest and Bun report there.
+    const r = spawnSync(m.cmd, { cwd, env: childEnv, shell: contractShell() || true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: lim.sec * 1000, maxBuffer: 1024 * 1024 * 1024 });
+    if (r.error || r.status !== 0) throw { code: r.error?.code, status: r.status, stdout: r.stdout, stderr: r.stderr };
+    ({ stdout, stderr } = r);
   } catch (e) { stopped = e.code === 'ETIMEDOUT'; status = e.status ?? null; code = e.status ?? 1; stdout = `${e.stdout || ''}${e.stderr || ''}`; if (notes) notes.push(e.code === 'ENOBUFS' ? { cause: 'too-much-output', detail: 'the command printed more than 1 GB, so it was stopped before it finished' } : e.code === 'ETIMEDOUT' ? { cause: 'timed-out', limitSec: lim.sec, limitFrom: lim.from, ...(lim.from === 'base' ? { baseSec: lim.baseSec } : {}), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) } : { ...whyFailed(`${e.stderr || ''}\n${e.stdout || ''}`), tail: lastLines(`${e.stdout || ''}\n${e.stderr || ''}`) }); }
-  if (samples && status === 0 && m.guard && m.extract === 'exit' && m.direction === 'pass' && (emptyNodeSuite(stdout) || emptyCargoSuite(stdout) || emptyGoSuite(stdout))) emptySuites.add(samples);
+  if (samples && status === 0 && m.guard && m.extract === 'exit' && m.direction === 'pass' && (emptyNodeSuite(stdout) || emptyCargoSuite(stdout) || emptyGoSuite(stdout) || emptyOtherSuite(stdout, stderr))) emptySuites.add(samples);
   if (codes) codes.push(status);
   if (times) times.push(stopped ? null : Math.round((Date.now() - t0) / 100) / 10);
   return extract(stdout, code, m.extract, m.allowNonzero);

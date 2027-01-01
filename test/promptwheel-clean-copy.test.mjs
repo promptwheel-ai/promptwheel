@@ -297,6 +297,53 @@ test('zero tests: go test where every package says it has none proves nothing; a
     }
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
+test('zero tests: ten more runners whose whole report says zero prove nothing; a test that ran, was skipped or cannot be told is not empty', () => {
+  // what each printed on 2026-12-31, as [stdout, stderr]: unittest and Bun report on stderr
+  const line = '\n' + '-'.repeat(70) + '\n', phpunit = 'PHPUnit 12.5.52 by Sebastian Bergmann and contributors.\n\nRuntime:       PHP 8.3.37\nConfiguration: /w/phpunit.xml\n\n';
+  const built = 'Compiling 1 file (.ex)\nGenerated app app\n', exunit = 'Running ExUnit with seed: 334748, max_cases: 4\n\n\nFinished in 0.00 seconds (0.00s async, 0.00s sync)\n', bun = 'bun test v1.5.0 (9749a871a)\n';
+  const gradle = (test, p = '') => `> Task ${p}:compileJava\n> Task ${p}:processResources NO-SOURCE\n> Task ${p}:classes\n> Task ${p}:compileTestJava${test}\n> Task ${p}:testClasses UP-TO-DATE\n> Task ${p}:test${test}\n`, done = '\nBUILD SUCCESSFUL in 2s\n1 actionable task: 1 executed\n';
+  const rspec = '\n\nFinished in 0.00011 seconds (files took 0.03048 seconds to load)\n0 examples, 0 failures\n\n';
+  const grey = (s) => `\x1b[0m\x1b[38;5;245m${s}\x1b[0m`, deno = (n, end) => `${grey(`running ${n} from ./a_test.ts`)}\n\n\x1b[0m\x1b[32mok\x1b[0m | ${end} ${grey('(7ms)')}\n\n`;
+  const empty = {
+    unittest: ['', line + 'Ran 0 tests in 0.000s\n\nOK\n'],
+    'Bun, two files': [bun, '\na.test.ts:\n\nb.test.ts:\n\n 0 pass\n 0 fail\nRan 0 tests across 2 files. [3.00ms]\n'],
+    Deno: [deno('0 tests', '0 passed | 0 failed'), '\x1b[0m\x1b[32mCheck\x1b[0m a_test.ts\n'],
+    RSpec: ['No examples found.' + rspec], 'RSpec, a filter that matches none': ['Run options: include {:nope=>true}\n\nAll examples were filtered out' + rspec],
+    'RSpec in random order': ['No examples found.\n\nRandomized with seed 61524' + rspec + 'Randomized with seed 61524\n\n'],
+    minitest: ['Run options: --seed 47843\n\n# Running:\n\n\n\nFinished in 0.000483s, 0.0000 runs/s, 0.0000 assertions/s.\n\n0 runs, 0 assertions, 0 failures, 0 errors, 0 skips\n'],
+    'ExUnit, no test file': [built + 'There are no tests to run\n'], 'ExUnit 1.17, an empty file': [built + exunit + '0 failures\n'], 'ExUnit 1.19, an empty file': [exunit + '0 tests, 0 failures\n'],
+    'PHPUnit 9': ['PHPUnit 9.6.39 by Sebastian Bergmann and contributors.\n\nNo tests executed!\n'], PHPUnit: [phpunit + 'No tests executed!\n'],
+    Pest: ['\n   INFO  No tests found.\n\n'],
+    Mocha: ['\n\n  0 passing (0ms)\n\n'], 'Mocha under npm test': ['\n> a@1.0.0 test\n> mocha\n\n\n\n  0 passing (0ms)\n\n'],
+    Gradle: ['Starting a Gradle Daemon (subsequent builds will be faster)\n' + gradle(' NO-SOURCE') + done], 'Gradle, two projects': [gradle(' NO-SOURCE') + gradle(' NO-SOURCE', ':b') + done],
+    'Windows line ends': [(phpunit + 'No tests executed!\n').replace(/\n/g, '\r\n')],
+  };
+  const notEmpty = {
+    'unittest, a test': ['', '.' + line + 'Ran 1 test in 0.000s\n\nOK\n'], 'unittest, a whole class skipped': ['', 's' + line + 'Ran 0 tests in 0.000s\n\nOK (skipped=1)\n'],
+    'unittest, beside another program': ['other tests passed\n', line + 'Ran 0 tests in 0.000s\n\nOK\n'],
+    'Bun, a skipped test': [bun, '\na.test.ts:\n(skip) a\n\n 0 pass\n 1 skip\n 0 fail\nRan 1 test across 1 file. [2.00ms]\n'],
+    'Deno, an ignored test': [deno('1 test', '0 passed | 0 failed | 1 ignored')],
+    'RSpec, a test': ['.\n\nFinished in 0.00109 seconds (files took 0.03779 seconds to load)\n1 example, 0 failures\n\n'],
+    'minitest, a skipped test': ['Run options: --seed 4967\n\n# Running:\n\nS\n\nFinished in 0.000987s, 1012.8603 runs/s, 0.0000 assertions/s.\n\n1 runs, 0 assertions, 0 failures, 0 errors, 1 skips\n'],
+    'ExUnit, only a doctest': [built + exunit + '1 doctest, 0 failures\n'], 'PHPUnit, a test': [phpunit + '.   1 / 1 (100%)\n\nTime: 00:00, Memory: 28.33 MB\n\nOK (1 test, 1 assertion)\n'],
+    'Mocha, a pending test': ['\n\n  - a\n\n  0 passing (0ms)\n  1 pending\n\n'], 'Mocha, after another program': ['other tests passed\n\n\n  0 passing (0ms)\n\n'],
+    'Mocha, after one that reports on stderr': ['\n\n  0 passing (0ms)\n\n', '.' + line + 'Ran 1 test in 0.000s\n\nOK\n'],
+    'Gradle, a test': [gradle('') + done], 'Gradle, one project of two has a test': [gradle('') + gradle(' NO-SOURCE', ':b') + done], 'Gradle, another task ran': ['> Task :smoke\n' + gradle(' NO-SOURCE') + done],
+    'nothing printed (mvn -q)': [''],
+  };
+  const d = repoWith({ 'a.js': 'exports.a = 1;\n' });
+  try {
+    writeFileSync(join(d, 'a.js'), 'exports.a = 2;\n');
+    const all = Object.entries({ ...empty, ...notEmpty }), env = Object.fromEntries(all.flatMap(([, [o, e = '']], i) => [['O' + i, o], ['E' + i, e]]));
+    const measure = (guard, cmdEnd = '') => check({ repo: d, working: true, config: { env, metrics: all.map(([name], i) => ({ name, cmd: `printf %s "$O${i}"; printf %s "$E${i}" >&2${cmdEnd}`, extract: 'exit', direction: 'pass', guard })) } });
+    const r = measure(true);
+    assert.equal(r.verdict, 'inconclusive');
+    for (const m of r.metrics) assert.equal(m.emptyTests, m.name in empty ? true : undefined, m.name);
+    assert.equal(r.metrics.length, all.length);
+    assert.equal(measure(false).verdict, 'pass', 'not a guard');
+    assert.ok(measure(true, '; exit 5').metrics.every((m) => !m.emptyTests), 'a command that fails is read by its exit code');
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
 test('a counting guard stopped at its time limit at both refs says so, names timeoutSec, and does not say it regressed', () => {
   const r = count28('sleep 2; echo 5\n', 'sleep 2; echo 6\n');
   assert.equal(r.code, 1, 'nothing was measured, so it still fails: ' + r.out);
